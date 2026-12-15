@@ -749,8 +749,15 @@ app.post('/api/auth/linkedin/logout', async (req: Request, res: Response) => {
 // PUBLIC API ROUTES
 // ==========================================
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok' });
+app.get('/api/health', async (_req: Request, res: Response) => {
+  let dbStatus = 'disconnected';
+  try {
+    await db.select({ count: sql`1` }).from(visitorLogs).limit(1);
+    dbStatus = 'connected';
+  } catch (err) {
+    dbStatus = `error: ${err instanceof Error ? err.message : 'unknown'}`;
+  }
+  res.json({ status: 'ok', database: dbStatus, timestamp: new Date().toISOString() });
 });
 
 app.post('/api/visit', async (req: Request, res: Response) => {
