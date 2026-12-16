@@ -113,8 +113,8 @@ app.use(express.json({ limit: '6mb' }));
 
 async function dispatchNotificationEmail(promise: Promise<unknown>, label: string): Promise<void> {
   const guarded = promise.catch((err) => console.error(`${label}:`, err));
-  if (hasHttpEmailProvider()) {
-    // HTTP email APIs respond quickly, so awaiting guarantees delivery even in serverless environments.
+  if (hasHttpEmailProvider() || process.env['VERCEL']) {
+    // HTTP email APIs respond quickly, and Vercel functions need the request kept alive for delivery.
     await guarded;
   } else {
     // SMTP can be slow/blocked on some hosts (e.g. free Render); don't delay the user response.
