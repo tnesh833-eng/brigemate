@@ -776,46 +776,75 @@ app.get('/api/bootstrap', async (_req: Request, res: Response) => {
     await ensureBaselineSeed();
     const settings = await getSettingsMap();
 
-    const categories = await db
-      .select()
-      .from(opportunityCategories)
-      .orderBy(opportunityCategories.sortOrder, opportunityCategories.name);
+    let categories: any[] = [];
+    try {
+      categories = await db
+        .select()
+        .from(opportunityCategories)
+        .orderBy(opportunityCategories.sortOrder, opportunityCategories.name);
+    } catch (e) {
+      console.warn('Bootstrap categories fetch warning:', e);
+    }
 
-    const activeServices = await db
-      .select()
-      .from(services)
-      .where(eq(services.isActive, true))
-      .orderBy(services.sortOrder, services.id);
+    let activeServices: any[] = [];
+    try {
+      activeServices = await db
+        .select()
+        .from(services)
+        .where(eq(services.isActive, true))
+        .orderBy(services.sortOrder, services.id);
+    } catch (e) {
+      console.warn('Bootstrap services fetch warning:', e);
+    }
 
-    const publishedOpps = await db
-      .select()
-      .from(opportunities)
-      .where(eq(opportunities.publicationStatus, 'Published'))
-      .orderBy(desc(opportunities.isFeatured), desc(opportunities.updatedAt))
-      .limit(24);
+    let publishedOpps: any[] = [];
+    try {
+      publishedOpps = await db
+        .select()
+        .from(opportunities)
+        .where(eq(opportunities.publicationStatus, 'Published'))
+        .orderBy(desc(opportunities.isFeatured), desc(opportunities.updatedAt))
+        .limit(24);
+    } catch (e) {
+      console.warn('Bootstrap opportunities fetch warning:', e);
+    }
 
-    const publishedVideos = await db
-      .select()
-      .from(videos)
-      .where(eq(videos.publicationStatus, 'Published'))
-      .orderBy(desc(videos.isFeatured), desc(videos.createdAt))
-      .limit(12);
+    let publishedVideos: any[] = [];
+    try {
+      publishedVideos = await db
+        .select()
+        .from(videos)
+        .where(eq(videos.publicationStatus, 'Published'))
+        .orderBy(desc(videos.isFeatured), desc(videos.createdAt))
+        .limit(12);
+    } catch (e) {
+      console.warn('Bootstrap videos fetch warning:', e);
+    }
 
-    const allAnnouncements = await db
-      .select()
-      .from(announcements)
-      .where(eq(announcements.isPublished, true))
-      .orderBy(desc(announcements.createdAt))
-      .limit(12);
+    let activeAnnouncements: any[] = [];
+    try {
+      const allAnnouncements = await db
+        .select()
+        .from(announcements)
+        .where(eq(announcements.isPublished, true))
+        .orderBy(desc(announcements.createdAt))
+        .limit(12);
+      activeAnnouncements = allAnnouncements.filter((a) => isNonExpired(a.expiresAt)).slice(0, 6);
+    } catch (e) {
+      console.warn('Bootstrap announcements fetch warning:', e);
+    }
 
-    const activeAnnouncements = allAnnouncements.filter((a) => isNonExpired(a.expiresAt)).slice(0, 6);
-
-    const publishedPortfolio = await db
-      .select()
-      .from(portfolioProjects)
-      .where(eq(portfolioProjects.isPublished, true))
-      .orderBy(desc(portfolioProjects.createdAt))
-      .limit(12);
+    let publishedPortfolio: any[] = [];
+    try {
+      publishedPortfolio = await db
+        .select()
+        .from(portfolioProjects)
+        .where(eq(portfolioProjects.isPublished, true))
+        .orderBy(desc(portfolioProjects.createdAt))
+        .limit(12);
+    } catch (e) {
+      console.warn('Bootstrap portfolio fetch warning:', e);
+    }
 
     res.json({
       categories,
@@ -831,7 +860,7 @@ app.get('/api/bootstrap', async (_req: Request, res: Response) => {
       portfolio: publishedPortfolio,
     });
   } catch (error) {
-    console.error('Bootstrap failed:', error);
+    console.error('Bootstrap failed completely:', error);
     res.status(500).json({ error: 'Unable to load platform data. Please try again.' });
   }
 });
