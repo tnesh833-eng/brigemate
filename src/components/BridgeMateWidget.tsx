@@ -150,6 +150,289 @@ const getSpeechRecognitionConstructor = (): (new () => SpeechRecognitionInstance
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 };
 
+const INLINE_MARKDOWN_REGEX =
+  /(\*\*\*[^*\n]+\*\*\*|\*\*\*[^*\n]+\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
+
+const renderInlineMarkdown = (text: string, keyPrefix: string): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let tokenIndex = 0;
+  let match: RegExpExecArray | null;
+  INLINE_MARKDOWN_REGEX.lastIndex = 0;
+
+  while ((match = INLINE_MARKDOWN_REGEX.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    const key = `${keyPrefix}-i${tokenIndex++}`;
+
+    if (token.startsWith('***') && token.endsWith('***') && token.length > 6) {
+      nodes.push(
+        <strong key={key} className="font-semibold italic text-[#0F172A]">
+          {token.slice(3, -3)}
+        </strong>,
+      );
+    } else if (token.startsWith('***') && token.endsWith('**') && token.length > 5) {
+      nodes.push(
+        <strong key={key} className="font-semibold text-[#0F172A]">
+          {token.slice(3, -2)}
+        </strong>,
+      );
+    } else if (
+      (token.startsWith('**') && token.endsWith('**') && token.length > 4) ||
+      (token.startsWith('__') && token.endsWith('__') && token.length > 4)
+    ) {
+      nodes.push(
+        <strong key={key} className="font-semibold text-[#0F172A]">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      nodes.push(
+        <code key={key} className="px-1 py-0.5 rounded bg-[#EEF3F8] font-mono text-[0.85em] text-[#0F766E]">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else if (token.startsWith('[')) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        nodes.push(
+          <a
+            key={key}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#0F766E] underline font-medium break-words"
+          >
+            {linkMatch[1]}
+          </a>,
+        );
+      } else {
+        nodes.push(token);
+      }
+    } else if (
+      (token.startsWith('*') && token.endsWith('*') && token.length > 2) ||
+      (token.startsWith('_') && token.endsWith('_') && token.length > 2)
+    ) {
+      nodes.push(
+        <em key={key} className="italic">
+          {token.slice(1, -1)}
+        </em>,
+      );
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = INLINE_MARKDOWN_REGEX.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+};
+
+const isTableSeparatorLine = (line: string): boolean =>
+  /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+
+const splitTableRow = (line: string): string[] =>
+  line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+
+const renderMarkdownText = (text: string, keyPrefix: string): React.ReactNode => {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+  let blockIndex = 0;
+  const nextKey = (label: string) => `${keyPrefix}-${label}-${blockIndex++}`;
+
+  const isBlockStart = (line: string, index: number): boolean => {
+    if (!line.trim()) return true;
+    if (/^\s{0,3}#{1,6}\s+/.test(line)) return true;
+    if (/^\s*[-*+]\s+/.test(line)) return true;
+    if (/^\s*\d+[.)]\s+/.test(line)) return true;
+    if (/^\s*>\s?/.test(line)) return true;
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
+    if (line.includes('|') && index + 1 < lines.length && isTableSeparatorLine(lines[index + 1])) {
+      return true;
+    }
+    return false;
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // Markdown table
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        rows.push(splitTableRow(lines[i]));
+        i += 1;
+      }
+      blocks.push(
+        <div key={nextKey('table')} className="overflow-x-auto my-1">
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr>
+                {headers.map((header, hi) => (
+                  <th
+                    key={hi}
+                    className="border border-[#DCE3EE] bg-[#EEF3F8] px-2 py-1.5 text-left font-semibold text-[#0F172A]"
+                  >
+                    {renderInlineMarkdown(header, `${keyPrefix}-th-${i}-${hi}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, ri) => (
+                <tr key={ri}>
+                  {headers.map((_, ci) => (
+                    <td
+                      key={ci}
+                      className="border border-[#DCE3EE] px-2 py-1.5 align-top text-[#334155]"
+                    >
+                      {renderInlineMarkdown(row[ci] || '', `${keyPrefix}-td-${i}-${ri}-${ci}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
+    // Heading
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+    if (heading) {
+      const level = heading[1].length;
+      blocks.push(
+        <p
+          key={nextKey('heading')}
+          className={`font-semibold text-[#0F172A] mt-1 ${
+            level <= 2 ? 'text-sm sm:text-base' : 'text-xs sm:text-sm'
+          }`}
+        >
+          {renderInlineMarkdown(heading[2].trim().replace(/\s+#+\s*$/, ''), `${keyPrefix}-h-${i}`)}
+        </p>,
+      );
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      blocks.push(<hr key={nextKey('hr')} className="border-[#DCE3EE] my-1.5" />);
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <blockquote
+          key={nextKey('quote')}
+          className="border-l-2 border-[#0F766E]/50 pl-2.5 italic text-[#475569]"
+        >
+          {renderInlineMarkdown(quoteLines.join('\n'), `${keyPrefix}-q-${i}`)}
+        </blockquote>,
+      );
+      continue;
+    }
+
+    // Bullet list
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={nextKey('ul')} className="list-disc pl-5 space-y-1">
+          {items.map((item, idx) => (
+            <li key={idx} className="text-[#334155]">
+              {renderInlineMarkdown(item, `${keyPrefix}-ul-${i}-${idx}`)}
+            </li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={nextKey('ol')} className="list-decimal pl-5 space-y-1">
+          {items.map((item, idx) => (
+            <li key={idx} className="text-[#334155]">
+              {renderInlineMarkdown(item, `${keyPrefix}-ol-${i}-${idx}`)}
+            </li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    // Paragraph: collect consecutive plain lines
+    const paragraphLines: string[] = [];
+    while (i < lines.length && !isBlockStart(lines[i], i)) {
+      paragraphLines.push(lines[i]);
+      i += 1;
+    }
+    if (paragraphLines.length === 0) {
+      // Fallback to guarantee progress for any unhandled line.
+      paragraphLines.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(
+      <p key={nextKey('p')} className="whitespace-pre-line text-[#334155]">
+        {renderInlineMarkdown(paragraphLines.join('\n'), `${keyPrefix}-p-${i}`)}
+      </p>,
+    );
+  }
+
+  return <div className="space-y-2">{blocks}</div>;
+};
+
+const toPlainText = (text: string): string =>
+  text
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1$2')
+    .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, '$1$2')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '• ')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
 const BridgeMateMascotIcon: React.FC<{ className?: string }> = ({ className = 'w-8 h-8' }) => (
   <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-hidden="true">
     <rect x="4" y="8" width="40" height="32" rx="14" fill="#0B1320" stroke="#2DD4BF" strokeWidth="2.5" />
@@ -784,9 +1067,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       <div className="space-y-2.5 text-xs sm:text-sm leading-relaxed">
         {parts.map((part, idx) => {
           if (part.startsWith('```') && part.endsWith('```')) {
-            const firstLineBreak = part.indexOf('\n');
-            const langName = part.slice(3, firstLineBreak).trim() || 'code';
-            const codeBody = part.slice(firstLineBreak + 1, -3);
+            const inner = part.slice(3, -3);
+            const firstLineBreak = inner.indexOf('\n');
+            const langName = firstLineBreak >= 0 ? inner.slice(0, firstLineBreak).trim() || 'code' : 'code';
+            const codeBody = firstLineBreak >= 0 ? inner.slice(firstLineBreak + 1) : inner;
             const blockId = `${msgId}-${idx}`;
             const isCopied = copiedCodeId === blockId;
 
@@ -817,11 +1101,11 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
             );
           }
 
-          // Plain text formatting with bold and list support
+          // Rich Markdown formatting: bold, italics, inline code, lists, tables, headings, links
           return (
-            <p key={idx} className="whitespace-pre-line">
-              {part}
-            </p>
+            <React.Fragment key={idx}>
+              {renderMarkdownText(part, `${msgId}-${idx}`)}
+            </React.Fragment>
           );
         })}
       </div>
@@ -1191,7 +1475,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                                 : 'bg-[#F1F5F9] text-[#0F172A]'
                             }`}
                           >
-                            {m.text.length > 280 ? `${m.text.slice(0, 280)}…` : m.text}
+                            {(() => {
+                              const plain = toPlainText(m.text);
+                              return plain.length > 280 ? `${plain.slice(0, 280)}…` : plain;
+                            })()}
                           </p>
                         </div>
                       ))}
