@@ -18,10 +18,22 @@ declare global {
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    const connectionString = process.env['DATABASE_URL'];
-    const sslConfig = connectionString && (connectionString.includes('supabase.co') || connectionString.includes('neon.tech') || connectionString.includes('sslmode=require'))
-      ? { rejectUnauthorized: false }
-      : undefined;
+    let connectionString = process.env['DATABASE_URL'];
+    let sslConfig: { rejectUnauthorized: boolean } | undefined;
+    if (connectionString && (connectionString.includes('supabase.co') || connectionString.includes('neon.tech') || connectionString.includes('sslmode=require'))) {
+      sslConfig = { rejectUnauthorized: false };
+      // pg treats sslmode=require in the connection string as verify-full (strict cert validation),
+      // overriding the explicit ssl config below. Remove it so our ssl settings are respected.
+      try {
+        const parsedUrl = new URL(connectionString);
+        if (parsedUrl.searchParams.has('sslmode')) {
+          parsedUrl.searchParams.delete('sslmode');
+          connectionString = parsedUrl.toString();
+        }
+      } catch {
+        // keep original connection string if it cannot be parsed as a URL
+      }
+    }
 
     global._postgresPool = new Pool(
       connectionString
