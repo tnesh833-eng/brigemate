@@ -95,16 +95,52 @@ interface WebsiteIntakeData {
   preferredDeliveryDate: string;
 }
 
+interface SpeechRecognitionResultItem {
+  isFinal: boolean;
+  0?: { transcript: string };
+  length: number;
+}
+
+interface SpeechRecognitionResultEvent {
+  resultIndex?: number;
+  results: ArrayLike<SpeechRecognitionResultItem>;
+}
+
+interface SpeechRecognitionErrorEvent {
+  error?: string;
+  message?: string;
+}
+
 interface SpeechRecognitionInstance {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onresult: ((e: SpeechRecognitionResultEvent) => void) | null;
+  onerror: ((e: SpeechRecognitionErrorEvent) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
+
+const getRecognitionErrorMessage = (code?: string): string => {
+  switch (code) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone access was blocked. Click the lock/microphone icon in the browser address bar, allow microphone access for this site, then try again.';
+    case 'no-speech':
+      return '';
+    case 'audio-capture':
+      return 'No microphone was detected. Please connect a microphone and check your system permissions.';
+    case 'network':
+      return 'Speech recognition needs an internet connection. Check your connection and try again.';
+    case 'language-not-supported':
+      return 'The selected language is not supported by speech recognition in this browser. Try switching the language (EN / தமிழ்) or use Chrome/Edge.';
+    default:
+      return 'Voice recognition is unavailable right now. Please try again, or use the Chat & Code tab to type your question.';
+  }
+};
 
 const getSpeechRecognitionConstructor = (): (new () => SpeechRecognitionInstance) | null => {
   const w = window as unknown as {
@@ -168,6 +204,14 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const [voiceSpeak, setVoiceSpeak] = useState(Boolean(settings.voiceEnabledByDefault));
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const [voiceInterim, setVoiceInterim] = useState('');
+  const voiceActiveRef = useRef(false);
+  const voiceSpeakRef = useRef(Boolean(settings.voiceEnabledByDefault));
+  const speechTokenRef = useRef(0);
+  const startVoiceListeningRef = useRef<() => void>(() => {});
+  const sendVoiceMessageRef = useRef<(text: string) => void>(() => {});
 
   // Chat conversation state
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -294,32 +338,69 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   }, [messages, isOpen, engine]);
 
   // Voice SpeechSynthesis
-  const speakText = (text: string) => {
-    if (!voiceSpeak || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const speakText = (text: string, onDone?: () => void) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      onDone?.();
+      return;
+    }
+    if (!voiceSpeakRef.current) {
+      onDone?.();
+      return;
+    }
     try {
+      const token = ++speechTokenRef.current;
       window.speechSynthesis.cancel();
       // Clean markdown tags for natural speech
-      const cleaned = text.replace(/```[\s\S]*?```/g, 'Code block omitted from speech.').replace(/[#*_`]/g, '');
-      const utter = new SpeechSynthesisUtterance(cleaned.slice(0, 450));
-      utter.lang = chatLang === 'ta' ? 'ta-IN' : 'en-US';
+      const cleaned = text
+        .replace(/```[\s\S]*?```/g, 'Code block omitted from speech.')
+        .replace(/[#*_`>]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned) {
+        onDone?.();
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(cleaned.slice(0, 700));
+      const targetLang = chatLang === 'ta' ? 'ta-IN' : 'en-US';
+      utter.lang = targetLang;
       utter.rate = 1.0;
-      utter.onstart = () => setIsSpeaking(true);
-      utter.onend = () => setIsSpeaking(false);
-      utter.onerror = () => setIsSpeaking(false);
+      const voices = window.speechSynthesis.getVoices();
+      const exactVoice = voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase());
+      const fallbackVoice = voices.find((v) =>
+        v.lang.toLowerCase().startsWith(chatLang === 'ta' ? 'ta' : 'en'),
+      );
+      if (exactVoice || fallbackVoice) {
+        utter.voice = exactVoice || fallbackVoice || null;
+      }
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (speechTokenRef.current !== token) return;
+        setIsSpeaking(false);
+        onDone?.();
+      };
+      utter.onstart = () => {
+        if (speechTokenRef.current === token) setIsSpeaking(true);
+      };
+      utter.onend = finish;
+      utter.onerror = finish;
       window.speechSynthesis.speak(utter);
     } catch {
       setIsSpeaking(false);
+      onDone?.();
     }
   };
 
   const stopSpeaking = () => {
+    speechTokenRef.current += 1;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
-      setIsSpeaking(false);
     }
+    setIsSpeaking(false);
   };
 
-  // Voice Input SpeechRecognition
+  // Voice Input SpeechRecognition (single utterance for the Chat & Code mic button)
   const toggleVoiceInput = (onTranscript: (text: string) => void) => {
     if (listening && recognitionRef.current) {
       recognitionRef.current.stop();
@@ -328,32 +409,240 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     }
     const Rec = getSpeechRecognitionConstructor();
     if (!Rec) {
-      const msg = 'Voice input is not supported in this browser. Please type your query.';
-      setChatError(msg);
+      setChatError('Voice input is not supported in this browser. Please type your query or use Google Chrome / Microsoft Edge.');
       return;
     }
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore stale recognition instance
+    }
+    setChatError('');
     const rec = new Rec();
     rec.lang = chatLang === 'ta' ? 'ta-IN' : 'en-US';
+    rec.continuous = false;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     rec.onresult = (e) => {
       const transcript = e.results[0]?.[0]?.transcript || '';
       if (transcript) onTranscript(transcript);
     };
-    rec.onerror = () => setListening(false);
+    rec.onerror = (e) => {
+      setListening(false);
+      const msg = getRecognitionErrorMessage(e?.error);
+      if (msg) setChatError(msg);
+    };
     rec.onend = () => setListening(false);
     recognitionRef.current = rec;
-    rec.start();
-    setListening(true);
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setChatError('Could not start the microphone. Please check microphone permissions and try again.');
+    }
   };
 
+  const endVoiceConversation = () => {
+    voiceActiveRef.current = false;
+    setVoiceActive(false);
+    setVoiceInterim('');
+    setListening(false);
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    stopSpeaking();
+  };
+
+  const startVoiceListening = () => {
+    if (!voiceActiveRef.current) return;
+    const Rec = getSpeechRecognitionConstructor();
+    if (!Rec) {
+      setVoiceError('Voice conversation is not supported in this browser. Please use Google Chrome, Microsoft Edge, or Safari — or type in the Chat & Code tab.');
+      voiceActiveRef.current = false;
+      setVoiceActive(false);
+      return;
+    }
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore stale recognition instance
+    }
+    setVoiceError('');
+    setVoiceInterim('');
+    const rec = new Rec();
+    rec.lang = chatLang === 'ta' ? 'ta-IN' : 'en-US';
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalTranscript = '';
+    let handledError = false;
+    let sent = false;
+
+    rec.onresult = (e) => {
+      let interim = '';
+      let finalText = '';
+      for (let i = 0; i < e.results.length; i += 1) {
+        const result = e.results[i];
+        const transcript = result?.[0]?.transcript || '';
+        if (result?.isFinal) finalText += `${transcript} `;
+        else interim += transcript;
+      }
+      if (finalText.trim()) finalTranscript = finalText.trim();
+      setVoiceInterim(interim.trim());
+    };
+
+    rec.onerror = (e) => {
+      const code = e?.error || 'unknown';
+      if (code === 'aborted') {
+        setListening(false);
+        return;
+      }
+      handledError = true;
+      setListening(false);
+      if (code === 'no-speech') {
+        setVoiceInterim('');
+        if (voiceActiveRef.current) {
+          setTimeout(() => {
+            if (voiceActiveRef.current) startVoiceListeningRef.current();
+          }, 350);
+        }
+        return;
+      }
+      setVoiceError(getRecognitionErrorMessage(code));
+      setVoiceInterim('');
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+        voiceActiveRef.current = false;
+        setVoiceActive(false);
+        stopSpeaking();
+      } else if (voiceActiveRef.current) {
+        // Keep the session alive so the user can retry with the main button.
+        setTimeout(() => {
+          if (voiceActiveRef.current) startVoiceListeningRef.current();
+        }, 800);
+      }
+    };
+
+    rec.onend = () => {
+      setListening(false);
+      setVoiceInterim('');
+      if (handledError || !voiceActiveRef.current) return;
+      const text = finalTranscript.trim();
+      if (text && !sent) {
+        sent = true;
+        sendVoiceMessageRef.current(text);
+      } else if (!text && !sent) {
+        // Recognition ended without speech; keep the conversation loop alive.
+        setTimeout(() => {
+          if (voiceActiveRef.current) startVoiceListeningRef.current();
+        }, 300);
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setVoiceError('Could not start the microphone. Please check microphone permissions and try again.');
+    }
+  };
+
+  const startVoiceConversation = () => {
+    setChatError('');
+    setVoiceError('');
+    setVoiceInterim('');
+    if (!getSpeechRecognitionConstructor()) {
+      setVoiceError('Voice conversation is not supported in this browser. Please use Google Chrome, Microsoft Edge, or Safari — or type in the Chat & Code tab.');
+      return;
+    }
+    voiceSpeakRef.current = true;
+    setVoiceSpeak(true);
+    // Unlock speech synthesis on the user gesture (required on iOS Safari).
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.getVoices();
+        const unlock = new SpeechSynthesisUtterance(' ');
+        unlock.volume = 0;
+        window.speechSynthesis.speak(unlock);
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore
+    }
+    voiceActiveRef.current = true;
+    setVoiceActive(true);
+    startVoiceListeningRef.current();
+  };
+
+  const interruptSpeech = () => {
+    stopSpeaking();
+    if (voiceActiveRef.current) {
+      startVoiceListeningRef.current();
+    }
+  };
+
+  startVoiceListeningRef.current = startVoiceListening;
+
+  useEffect(() => {
+    voiceSpeakRef.current = voiceSpeak;
+  }, [voiceSpeak]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    voiceActiveRef.current = false;
+    setVoiceActive(false);
+    setVoiceInterim('');
+    setListening(false);
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    speechTokenRef.current += 1;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      voiceActiveRef.current = false;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
   // Chat message submit
-  const sendChatMessage = async (customText?: string) => {
+  const sendChatMessage = async (customText?: string, options?: { fromVoice?: boolean }) => {
+    const fromVoice = Boolean(options?.fromVoice);
     const textToSend = (customText ?? chatInput).trim();
     if (!textToSend || chatBusy) return;
 
     setChatError('');
-    setChatInput('');
+    if (fromVoice) {
+      setVoiceError('');
+      setVoiceInterim('');
+      setListening(false);
+    } else {
+      setChatInput('');
+    }
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -386,12 +675,26 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
         provider: data.provider,
       };
       setMessages((prev) => [...prev, assistantMsg]);
-      speakText(replyText);
+      speakText(replyText, () => {
+        if (fromVoice && voiceActiveRef.current && voiceSpeakRef.current) {
+          startVoiceListeningRef.current();
+        }
+      });
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to connect to BridgeMate.');
+      const message = err instanceof Error ? err.message : 'Unable to connect to BridgeMate.';
+      setChatError(message);
+      if (fromVoice) {
+        setVoiceError(message);
+        voiceActiveRef.current = false;
+        setVoiceActive(false);
+      }
     } finally {
       setChatBusy(false);
     }
+  };
+
+  sendVoiceMessageRef.current = (text: string) => {
+    void sendChatMessage(text, { fromVoice: true });
   };
 
   // Research Report Generator
@@ -753,54 +1056,197 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
               {/* ================= MODE 2: REAL-TIME VOICE ASSISTANT ================= */}
               {engine === 'voice' && (
-                <div className="flex-1 p-6 flex flex-col items-center justify-center text-center space-y-6 overflow-y-auto">
-                  <div className="w-24 h-24 rounded-full bg-[#0B1320] border-4 border-[#2DD4BF]/40 flex items-center justify-center shadow-xl relative">
-                    <BridgeMateMascotIcon className="w-12 h-12" />
-                    {(listening || isSpeaking) && (
-                      <span className="absolute inset-0 rounded-full border-2 border-[#2DD4BF] animate-ping" />
-                    )}
-                  </div>
-
-                  <div className="space-y-2 max-w-sm">
-                    <h3 className="font-display text-xl font-bold text-[#0F172A]">
-                      {listening ? 'Listening to You...' : isSpeaking ? 'BridgeMate is Speaking' : 'Voice Interaction Engine'}
-                    </h3>
-                    <p className="text-xs text-[#475569] leading-relaxed">
-                      Tap the microphone to speak naturally in English or Tamil (தமிழ்). BridgeMate will process your request and respond with natural voice speech.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-3">
+                <div className="flex-1 p-4 sm:p-5 flex flex-col overflow-y-auto space-y-4">
+                  <div className="flex flex-col items-center text-center space-y-3">
                     <button
                       type="button"
-                      onClick={() => toggleVoiceInput((speech) => sendChatMessage(speech))}
-                      className={`px-6 py-3.5 rounded-2xl text-sm font-bold flex items-center gap-2 shadow-lg transition-transform cursor-pointer ${
-                        listening
-                          ? 'bg-red-500 text-white animate-pulse'
-                          : 'bg-[#0F766E] text-white hover:bg-[#115E59] active:scale-95'
-                      }`}
+                      onClick={() => (voiceActive ? endVoiceConversation() : startVoiceConversation())}
+                      className="relative w-24 h-24 rounded-full bg-[#0B1320] border-4 border-[#2DD4BF]/40 flex items-center justify-center shadow-xl cursor-pointer"
+                      title={voiceActive ? 'End voice conversation' : 'Start voice conversation'}
+                      aria-label={voiceActive ? 'End voice conversation' : 'Start voice conversation'}
                     >
-                      {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                      <span>{listening ? 'Stop Listening' : 'Start Voice Conversation'}</span>
+                      <BridgeMateMascotIcon className="w-12 h-12" />
+                      {(listening || isSpeaking || chatBusy) && (
+                        <>
+                          <span className="absolute inset-0 rounded-full border-2 border-[#2DD4BF] animate-ping" />
+                          <span className="absolute -inset-2 rounded-full border border-[#2DD4BF]/40" />
+                        </>
+                      )}
                     </button>
 
-                    {isSpeaking && (
-                      <button
-                        type="button"
-                        onClick={stopSpeaking}
-                        className="px-4 py-3.5 rounded-2xl text-xs font-semibold bg-[#0B1320] text-white border border-[#1E293B] hover:bg-[#1E293B] cursor-pointer"
+                    <div className="space-y-1.5 max-w-sm">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider ${
+                          listening
+                            ? 'bg-red-50 text-red-600 border border-red-200'
+                            : chatBusy
+                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                            : isSpeaking
+                            ? 'bg-teal-50 text-[#0F766E] border border-teal-200'
+                            : voiceActive
+                            ? 'bg-[#EEF3F8] text-[#0F766E] border border-[#0F766E]/20'
+                            : 'bg-[#EEF3F8] text-[#475569] border border-[#CBD5E1]/60'
+                        }`}
                       >
-                        Interrupt
-                      </button>
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            listening
+                              ? 'bg-red-500 animate-pulse'
+                              : isSpeaking || chatBusy
+                              ? 'bg-[#0F766E] animate-pulse'
+                              : voiceActive
+                              ? 'bg-[#0F766E]'
+                              : 'bg-[#94A3B8]'
+                          }`}
+                        />
+                        {listening
+                          ? 'Listening'
+                          : chatBusy
+                          ? 'Thinking'
+                          : isSpeaking
+                          ? 'Speaking'
+                          : voiceActive
+                          ? 'Conversation Active'
+                          : 'Voice Ready'}
+                      </span>
+                      <h3 className="font-display text-lg font-bold text-[#0F172A]">
+                        {listening
+                          ? 'Listening to You...'
+                          : chatBusy
+                          ? 'BridgeMate is Thinking...'
+                          : isSpeaking
+                          ? 'BridgeMate is Speaking'
+                          : voiceActive
+                          ? "Speak Naturally — I'm Listening"
+                          : 'Voice Interaction Engine'}
+                      </h3>
+                      <p className="text-xs text-[#475569] leading-relaxed">
+                        {listening
+                          ? 'Speak naturally in English or Tamil (தமிழ்). Tap End Conversation anytime.'
+                          : isSpeaking
+                          ? 'Tap Interrupt & Ask to cut in and ask your next question immediately.'
+                          : voiceActive
+                          ? 'BridgeMate automatically listens, answers by voice, and continues the conversation.'
+                          : 'Start a hands-free AI voice conversation in English or Tamil (தமிழ்). BridgeMate will listen, understand, reply aloud, and keep listening.'}
+                      </p>
+                    </div>
+
+                    {voiceError && (
+                      <div className="w-full max-w-md text-left text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                        {voiceError}
+                      </div>
                     )}
+
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      {!voiceActive ? (
+                        <button
+                          type="button"
+                          onClick={startVoiceConversation}
+                          className="px-6 py-3.5 rounded-2xl text-sm font-bold flex items-center gap-2 shadow-lg bg-[#0F766E] text-white hover:bg-[#115E59] active:scale-95 transition-transform cursor-pointer"
+                        >
+                          <Mic className="w-5 h-5" />
+                          <span>Start Voice Conversation</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={endVoiceConversation}
+                          className="px-5 py-3 rounded-2xl text-sm font-bold flex items-center gap-2 shadow bg-[#0B1320] text-white border border-[#1E293B] hover:bg-[#1E293B] cursor-pointer"
+                        >
+                          <MicOff className="w-5 h-5" />
+                          <span>End Conversation</span>
+                        </button>
+                      )}
+
+                      {isSpeaking && (
+                        <button
+                          type="button"
+                          onClick={interruptSpeech}
+                          className="px-4 py-3 rounded-2xl text-xs font-semibold bg-white text-[#0F172A] border border-[#CBD5E1] hover:bg-[#EEF3F8] cursor-pointer"
+                        >
+                          Interrupt &amp; Ask
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="pt-4 border-t border-[#DCE3EE] w-full max-w-md text-left bg-white p-4 rounded-xl border text-xs space-y-2">
+                  {/* Live transcript / conversation history */}
+                  <div className="w-full max-w-md mx-auto bg-white border border-[#DCE3EE] rounded-xl p-3.5 space-y-2.5 text-left">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#0F172A]">Live Conversation</p>
+                      <span className="text-[10px] font-mono text-[#64748B]">
+                        {chatLang === 'ta' ? 'தமிழ்' : 'English'}
+                      </span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
+                      {messages.slice(-4).map((m) => (
+                        <div
+                          key={`voice-msg-${m.id}`}
+                          className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <p
+                            className={`max-w-[88%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
+                              m.role === 'user'
+                                ? 'bg-[#0F766E] text-white'
+                                : 'bg-[#F1F5F9] text-[#0F172A]'
+                            }`}
+                          >
+                            {m.text.length > 280 ? `${m.text.slice(0, 280)}…` : m.text}
+                          </p>
+                        </div>
+                      ))}
+                      {voiceInterim && (
+                        <div className="flex justify-end">
+                          <p className="max-w-[88%] rounded-xl px-3 py-2 text-xs bg-[#EEF3F8] text-[#334155] italic">
+                            {voiceInterim}…
+                          </p>
+                        </div>
+                      )}
+                      {listening && !voiceInterim && (
+                        <p className="text-[11px] text-[#64748B]">Listening… start speaking now.</p>
+                      )}
+                      {chatBusy && (
+                        <p className="text-[11px] text-[#0F766E] flex items-center gap-1.5">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          BridgeMate is preparing your answer…
+                        </p>
+                      )}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void sendChatMessage(undefined, { fromVoice: voiceActive });
+                      }}
+                      className="flex items-center gap-1.5 pt-2 border-t border-[#DCE3EE]"
+                    >
+                      <input
+                        type="text"
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={
+                          chatLang === 'ta'
+                            ? 'அல்லது இங்கே தட்டச்சு செய்யவும்...'
+                            : 'Or type your question here...'
+                        }
+                        className="flex-1 px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs bg-[#F7F9FC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!chatInput.trim() || chatBusy}
+                        className="px-3 py-2 rounded-lg bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-50 cursor-pointer"
+                        aria-label="Send typed message"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="w-full max-w-md mx-auto text-left bg-white p-3.5 rounded-xl border border-[#DCE3EE] text-[11px] space-y-1.5">
                     <p className="font-semibold text-[#0F172A]">Voice Capabilities:</p>
                     <ul className="space-y-1 text-[#475569] list-disc list-inside">
-                      <li>Bilingual speech recognition (Tamil & English)</li>
-                      <li>Live listening state & speech-to-text transcription</li>
-                      <li>Natural AI voice synthesis with immediate interruption</li>
+                      <li>Hands-free AI voice conversation loop — listens, replies aloud, then listens again</li>
+                      <li>Bilingual speech recognition &amp; natural voice synthesis (English &amp; Tamil)</li>
+                      <li>Live speech-to-text transcription with tap-to-interrupt support</li>
                     </ul>
                   </div>
                 </div>
