@@ -446,6 +446,64 @@ const BridgeMateMascotIcon: React.FC<{ className?: string }> = ({ className = 'w
   </svg>
 );
 
+const TASK_STORAGE_KEY = 'ideabridge_mate_tasks_v1';
+
+const DEFAULT_BRIDGEMATE_TASKS: TaskItem[] = [
+  {
+    id: 't-1',
+    title: 'Review Project Requirements',
+    description: 'Define core deliverables and required pages with stakeholders.',
+    priority: 'High',
+    category: 'Planning',
+    status: 'In Progress',
+    createdAt: 'Today',
+  },
+  {
+    id: 't-2',
+    title: 'Setup Architecture & Database',
+    description: 'Configure schema tables, relations, and server validation.',
+    priority: 'High',
+    category: 'Database',
+    status: 'To Do',
+    createdAt: 'Today',
+  },
+  {
+    id: 't-3',
+    title: 'Frontend Component Wireframe',
+    description: 'Implement responsive layout, color tokens, and navigation.',
+    priority: 'Medium',
+    category: 'Frontend',
+    status: 'To Do',
+    createdAt: 'Today',
+  },
+];
+
+const loadStoredTasks = (): TaskItem[] => {
+  try {
+    if (typeof window === 'undefined') return DEFAULT_BRIDGEMATE_TASKS;
+    const raw = window.localStorage.getItem(TASK_STORAGE_KEY);
+    if (!raw) return DEFAULT_BRIDGEMATE_TASKS;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed as TaskItem[];
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_BRIDGEMATE_TASKS;
+};
+
+const escapeIcsText = (value: string): string =>
+  value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+
+const formatIcsDate = (date: Date): string =>
+  `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`;
+
+const formatFeedTime = (iso: string | null): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
 const INTAKE_QUESTIONS: Array<{
   key: keyof WebsiteIntakeData;
   prompt: string;
@@ -501,7 +559,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: settings.welcomeMessage || 'Hi! I am BridgeMate, your Intelligent Project & Research Assistant for IDEA BRIDGE. How can I help you build, research, or automate your project today?',
+      text: settings.welcomeMessage || 'Hi! I am BridgeMate, your Intelligent Project & Research Assistant for ideabridge-mate. How can I help you build, research, or automate your project today?',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
@@ -515,48 +573,32 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const [researchTopic, setResearchTopic] = useState('');
   const [researchTech, setResearchTech] = useState('');
   const [researchReport, setResearchReport] = useState<string | null>(null);
+  const [researchPapers, setResearchPapers] = useState<AcademicPaper[]>([]);
   const [researchBusy, setResearchBusy] = useState(false);
   const [researchError, setResearchError] = useState('');
 
-  // Research Papers state (arXiv API)
+  // Research Papers state (arXiv API — live daily feed + search)
   const [paperQuery, setPaperQuery] = useState('');
   const [papers, setPapers] = useState<AcademicPaper[]>([]);
   const [papersLoading, setPapersLoading] = useState(false);
+  const [papersRefreshing, setPapersRefreshing] = useState(false);
   const [papersError, setPapersError] = useState('');
+  const [papersSource, setPapersSource] = useState<'latest' | 'search'>('latest');
+  const [papersUpdatedAt, setPapersUpdatedAt] = useState<string | null>(null);
+  const papersFetchedRef = useRef(false);
 
-  // Task Automation Engine state
-  const [tasks, setTasks] = useState<TaskItem[]>([
-    {
-      id: 't-1',
-      title: 'Review Project Requirements',
-      description: 'Define core deliverables and required pages with stakeholders.',
-      priority: 'High',
-      category: 'Planning',
-      status: 'In Progress',
-      createdAt: 'Today',
-    },
-    {
-      id: 't-2',
-      title: 'Setup Architecture & Database',
-      description: 'Configure schema tables, relations, and server validation.',
-      priority: 'High',
-      category: 'Database',
-      status: 'To Do',
-      createdAt: 'Today',
-    },
-    {
-      id: 't-3',
-      title: 'Frontend Component Wireframe',
-      description: 'Implement responsive layout, color tokens, and navigation.',
-      priority: 'Medium',
-      category: 'Frontend',
-      status: 'To Do',
-      createdAt: 'Today',
-    },
-  ]);
+  // Task Automation Engine state (persisted on device)
+  const [tasks, setTasks] = useState<TaskItem[]>(() => loadStoredTasks());
   const [taskPrompt, setTaskPrompt] = useState('');
   const [taskGenerating, setTaskGenerating] = useState(false);
+  const [taskError, setTaskError] = useState('');
+  const [taskCount, setTaskCount] = useState(8);
   const [taskFilter, setTaskFilter] = useState<'all' | 'To Do' | 'In Progress' | 'Completed'>('all');
+  const [automationStatus, setAutomationStatus] = useState('');
+  const [notifyPermission, setNotifyPermission] = useState<'default' | 'granted' | 'denied' | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return window.Notification.permission;
+  });
 
   // Intake Service order state (Module 4 preservation)
   const defaultService = services[0]?.title || 'Website Development';
@@ -619,6 +661,15 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isOpen, engine]);
+
+  // Persist tasks on this device so automation survives reloads/offline app use.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TASK_STORAGE_KEY, JSON.stringify(tasks));
+    } catch {
+      // ignore storage errors
+    }
+  }, [tasks]);
 
   // Voice SpeechSynthesis
   const speakText = (text: string, onDone?: () => void) => {
@@ -976,15 +1027,128 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     }
   };
 
-  sendVoiceMessageRef.current = (text: string) => {
-    void sendChatMessage(text, { fromVoice: true });
+  // ==========================================
+  // DEVICE AUTOMATION HELPERS (permission-based PWA actions)
+  // ==========================================
+  const notifyDevice = (title: string, body: string) => {
+    try {
+      if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+        new window.Notification(title, { body, icon: '/icons/icon-192.png' });
+      }
+    } catch {
+      // ignore notification failures
+    }
   };
 
-  // Research Report Generator
-  const handleGenerateResearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!researchTopic.trim() || researchBusy) return;
+  const requestDeviceNotifications = async (): Promise<'default' | 'granted' | 'denied' | 'unsupported'> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifyPermission('unsupported');
+      setAutomationStatus('This browser does not support device notifications. Try Chrome, Edge, or install ideabridge-mate as an app.');
+      return 'unsupported';
+    }
+    try {
+      const permission = await window.Notification.requestPermission();
+      setNotifyPermission(permission);
+      if (permission === 'granted') {
+        setAutomationStatus('Device notifications enabled. BridgeMate can now alert you about task automation and daily research updates.');
+        notifyDevice('BridgeMate notifications enabled', 'You will receive alerts for task updates and daily research papers.');
+      } else {
+        setAutomationStatus('Notification permission was not granted. You can allow it later from the browser site settings (lock icon in the address bar).');
+      }
+      return permission;
+    } catch {
+      setAutomationStatus('Unable to request notification permission right now.');
+      return 'denied';
+    }
+  };
 
+  const exportTasksToCalendar = () => {
+    const openTasks = tasks.filter((task) => task.status !== 'Completed');
+    if (openTasks.length === 0) {
+      setAutomationStatus('No open tasks to export. Add or generate tasks first.');
+      return false;
+    }
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//ideabridge-mate//BridgeMate Tasks//EN',
+      'CALSCALE:GREGORIAN',
+    ];
+    openTasks.forEach((task, idx) => {
+      const day = new Date();
+      day.setDate(day.getDate() + idx + 1);
+      const nextDay = new Date(day);
+      nextDay.setDate(day.getDate() + 1);
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${task.id.replace(/[^a-zA-Z0-9-]/g, '')}@ideabridge-mate`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART;VALUE=DATE:${formatIcsDate(day)}`,
+        `DTEND;VALUE=DATE:${formatIcsDate(nextDay)}`,
+        `SUMMARY:${escapeIcsText(`[${task.priority}] ${task.title}`)}`,
+        `DESCRIPTION:${escapeIcsText(`${task.description} (${task.category} · ${task.status})`)}`,
+        'END:VEVENT',
+      );
+    });
+    lines.push('END:VCALENDAR');
+    try {
+      const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'ideabridge-mate-tasks.ics';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setAutomationStatus(`Exported ${openTasks.length} open task(s) to a calendar file. Open the .ics file to add them to your phone or laptop calendar.`);
+      return true;
+    } catch {
+      setAutomationStatus('Unable to create the calendar file in this browser.');
+      return false;
+    }
+  };
+
+  const shareTasksToDevice = async (): Promise<boolean> => {
+    const openTasks = tasks.filter((task) => task.status !== 'Completed');
+    const text = [
+      'ideabridge-mate — BridgeMate Task Plan',
+      ...tasks.map(
+        (task) =>
+          `- [${task.status === 'Completed' ? 'x' : ' '}] ${task.title} (${task.priority}, ${task.category})${task.description ? ` — ${task.description}` : ''}`,
+      ),
+      '',
+      `${openTasks.length} open task(s) · ${tasks.length - openTasks.length} completed`,
+    ].join('\n');
+    const nav = navigator as Navigator & {
+      share?: (data: { title?: string; text?: string }) => Promise<void>;
+    };
+    try {
+      if (typeof nav.share === 'function') {
+        await nav.share({ title: 'ideabridge-mate Tasks', text });
+        setAutomationStatus('Task plan shared via your device share sheet.');
+        return true;
+      }
+    } catch {
+      // user cancelled or share failed; fall back to clipboard
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setAutomationStatus('Task plan copied to your clipboard and ready to share or paste anywhere.');
+      return true;
+    } catch {
+      setAutomationStatus('Sharing is not available in this browser.');
+      return false;
+    }
+  };
+
+  // ==========================================
+  // RESEARCH REPORT + LIVE PAPERS
+  // ==========================================
+  const runResearch = async (topic: string, techStack: string, language: 'en' | 'ta' = chatLang): Promise<boolean> => {
+    const cleanTopic = topic.trim();
+    if (!cleanTopic || researchBusy) return false;
     setResearchBusy(true);
     setResearchError('');
     try {
@@ -992,55 +1156,125 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          idea: researchTopic.trim(),
-          techStack: researchTech.trim(),
-          language: chatLang,
+          idea: cleanTopic,
+          techStack: techStack.trim(),
+          language,
+          deep: true,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate research report.');
       setResearchReport(data.report || 'No report generated.');
+      setResearchPapers(Array.isArray(data.papers) ? data.papers : []);
+      return true;
     } catch (err) {
       setResearchError(err instanceof Error ? err.message : 'Unable to analyze research concept.');
+      return false;
     } finally {
       setResearchBusy(false);
     }
   };
 
-  // Search Real Academic Papers from arXiv
-  const handleSearchPapers = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!paperQuery.trim() || papersLoading) return;
+  const handleGenerateResearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runResearch(researchTopic, researchTech);
+  };
 
+  const loadLatestPapers = async (force = false, silent = false): Promise<AcademicPaper[]> => {
+    if (!silent) setPapersLoading(true);
+    setPapersRefreshing(true);
+    setPapersError('');
+    try {
+      const res = await fetch(`/api/ai/papers/latest?refresh=${force ? '1' : '0'}&limit=15`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load latest research papers.');
+      const list: AcademicPaper[] = Array.isArray(data.papers) ? data.papers : [];
+      setPapers(list);
+      setPapersSource('latest');
+      setPapersUpdatedAt(typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString());
+      if (list.length === 0 && !silent) {
+        setPapersError('No papers available right now. Try searching for a specific topic.');
+      }
+      return list;
+    } catch (err) {
+      if (!silent) setPapersError(err instanceof Error ? err.message : 'Unable to load latest research papers.');
+      return [];
+    } finally {
+      setPapersLoading(false);
+      setPapersRefreshing(false);
+    }
+  };
+
+  const searchPapers = async (query: string): Promise<AcademicPaper[]> => {
+    const q = query.trim();
+    if (!q) return [];
     setPapersLoading(true);
     setPapersError('');
     try {
-      const res = await fetch(`/api/ai/papers?q=${encodeURIComponent(paperQuery.trim())}`);
+      const res = await fetch(`/api/ai/papers?q=${encodeURIComponent(q)}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to search academic papers.');
-      setPapers(data.papers || []);
-      if (!data.papers || data.papers.length === 0) {
+      const list: AcademicPaper[] = Array.isArray(data.papers) ? data.papers : [];
+      setPapers(list);
+      setPapersSource('search');
+      if (list.length === 0) {
         setPapersError('No direct academic papers found for this exact term. Try broad keywords like "computer vision", "machine learning", "cloud microservices", or "cryptography".');
       }
+      return list;
     } catch (err) {
       setPapersError(err instanceof Error ? err.message : 'Unable to fetch research papers.');
+      return [];
     } finally {
       setPapersLoading(false);
     }
   };
 
-  // AI Task Generator
-  const handleGenerateTasks = async () => {
-    if (!taskPrompt.trim() || taskGenerating) return;
+  const handleSearchPapers = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!paperQuery.trim() || papersLoading) return;
+    await searchPapers(paperQuery);
+  };
+
+  // Auto-load real-time latest papers on first open (and auto-refresh daily when opened).
+  useEffect(() => {
+    if (!isOpen || engine !== 'papers') return;
+    if (papersFetchedRef.current && papersSource !== 'latest') return;
+    papersFetchedRef.current = true;
+    const ageMs = papersUpdatedAt ? Date.now() - new Date(papersUpdatedAt).getTime() : Infinity;
+    const shouldForce = !papers.length || !Number.isFinite(ageMs) || ageMs > 12 * 60 * 60 * 1000;
+    void loadLatestPapers(shouldForce);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, engine]);
+
+  // Keep the live paper feed fresh while the widget stays open (hourly check; server refreshes daily).
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = window.setInterval(() => {
+      if (engine === 'papers' && papersSource === 'latest') {
+        void loadLatestPapers(true, true);
+      }
+    }, 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, engine, papersSource]);
+
+  // ==========================================
+  // TASK AUTOMATION
+  // ==========================================
+  const generateTasksForGoal = async (goal: string, count = taskCount): Promise<TaskItem[]> => {
+    const cleanGoal = goal.trim();
+    if (!cleanGoal || taskGenerating) return [];
     setTaskGenerating(true);
+    setTaskError('');
     try {
       const res = await fetch('/api/ai/tasks/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ goal: taskPrompt.trim() }),
+        body: JSON.stringify({ goal: cleanGoal, count }),
       });
       const data = await res.json();
-      if (res.ok && Array.isArray(data.tasks)) {
+      if (!res.ok) throw new Error(data.error || 'Unable to generate task automation plan.');
+      if (Array.isArray(data.tasks)) {
         const newTasks: TaskItem[] = data.tasks.map((t: Record<string, string>, idx: number) => ({
           id: `t-${Date.now()}-${idx}`,
           title: String(t.title || 'Task'),
@@ -1051,13 +1285,283 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
           createdAt: 'Just now',
         }));
         setTasks((prev) => [...newTasks, ...prev]);
-        setTaskPrompt('');
+        notifyDevice('BridgeMate generated new tasks', `${newTasks.length} task(s) added for: ${cleanGoal}`);
+        return newTasks;
       }
-    } catch {
-      // ignore
+      return [];
+    } catch (err) {
+      setTaskError(err instanceof Error ? err.message : 'Unable to generate tasks right now.');
+      return [];
     } finally {
       setTaskGenerating(false);
     }
+  };
+
+  const handleGenerateTasks = async () => {
+    if (!taskPrompt.trim() || taskGenerating) return;
+    const created = await generateTasksForGoal(taskPrompt, taskCount);
+    if (created.length > 0) {
+      setTaskPrompt('');
+      setAutomationStatus(`${created.length} AI task(s) generated and auto-saved on this device.${notifyPermission === 'granted' ? ' Notification sent.' : ''}`);
+    }
+  };
+
+  const addTaskFromCommand = (rawTitle: string): TaskItem | null => {
+    const clean = rawTitle.trim().replace(/^["']|["']$/g, '');
+    if (!clean) return null;
+    const task: TaskItem = {
+      id: `t-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      title: clean.length > 90 ? `${clean.slice(0, 87)}...` : clean,
+      description: 'Added via voice automation by BridgeMate.',
+      priority: /urgent|important|asap|high priority|immediately/i.test(clean) ? 'High' : 'Medium',
+      category: /research|paper|study|learn/i.test(clean)
+        ? 'Research'
+        : /code|frontend|backend|api|bug|fix|deploy|test/i.test(clean)
+        ? 'Engineering'
+        : 'Automation',
+      status: 'To Do',
+      createdAt: 'Just now',
+    };
+    setTasks((prev) => [task, ...prev]);
+    notifyDevice('Task added by BridgeMate', task.title);
+    return task;
+  };
+
+  // ==========================================
+  // VOICE-TO-AUTOMATION COMMAND ROUTER
+  // ==========================================
+  const executeVoiceCommand = async (rawText: string): Promise<boolean> => {
+    const text = rawText.trim();
+    if (!text) return false;
+    const lower = text.toLowerCase();
+    const stamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const commitUserMessage = () => {
+      setMessages((prev) => [
+        ...prev,
+        { id: `u-${Date.now()}`, role: 'user', text, timestamp: stamp() },
+      ]);
+    };
+    const replyAndContinue = (reply: string) => {
+      setMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: 'assistant', text: reply, timestamp: stamp() },
+      ]);
+      speakText(reply, () => {
+        if (voiceActiveRef.current && voiceSpeakRef.current) startVoiceListeningRef.current();
+      });
+    };
+
+    // 1) Show / open tasks
+    if (
+      /^(?:show|open|view|list)\s+(?:my\s+)?(?:tasks?|task list|task automation|to-?do list)\b/i.test(text) ||
+      /\bwhat are my (?:open )?tasks\b/i.test(text) ||
+      /^(?:my\s+)?tasks?\s*(?:list)?$/i.test(text)
+    ) {
+      commitUserMessage();
+      setEngine('tasks');
+      const open = tasks.filter((t) => t.status !== 'Completed');
+      const completed = tasks.length - open.length;
+      const names = open.slice(0, 3).map((t) => t.title).join(', ');
+      replyAndContinue(
+        open.length === 0
+          ? `You have ${tasks.length} task(s) and all are completed. Open the Task Automation tab to add more.`
+          : `You have ${open.length} open task(s) and ${completed} completed. Top tasks: ${names}${open.length > 3 ? ', and more' : ''}.`,
+      );
+      return true;
+    }
+
+    // 2) Add task
+    const addMatch =
+      text.match(/^(?:add|create|make|new)\s+(?:a\s+)?(?:new\s+)?task(?:\s+(?:to|for|:|-))?\s+(.+)$/i) ||
+      text.match(/^task\s+(?:add|create)\s*[:\-]?\s*(.+)$/i) ||
+      text.match(/^remember\s+to\s+(.+)$/i) ||
+      text.match(/^(?:task|டாஸ்க்)\s*(?:சேர்|add)\s*[:\-]?\s*(.+)$/i);
+    if (addMatch) {
+      commitUserMessage();
+      const task = addTaskFromCommand(addMatch[1]);
+      if (task) {
+        setEngine('tasks');
+        replyAndContinue(`Added task: ${task.title}. It is saved in Task Automation.`);
+      } else {
+        replyAndContinue('Please tell me the task title after saying add task.');
+      }
+      return true;
+    }
+
+    // 3) Complete task
+    const completeMatch =
+      text.match(/^(?:complete|finish|mark|done)\s+(?:the\s+)?task\s+(.+?)(?:\s+(?:as\s+)?(?:done|completed))?$/i) ||
+      text.match(/^(?:complete|finish|mark)\s+(.+?)\s+(?:as\s+)?(?:done|completed)$/i);
+    if (completeMatch) {
+      commitUserMessage();
+      const query = completeMatch[1].trim().toLowerCase();
+      const target = tasks.find(
+        (t) => t.status !== 'Completed' && (t.title.toLowerCase().includes(query) || query.includes(t.title.toLowerCase())),
+      );
+      if (target) {
+        setTasks((prev) => prev.map((t) => (t.id === target.id ? { ...t, status: 'Completed' } : t)));
+        setEngine('tasks');
+        replyAndContinue(`Done. I marked "${target.title}" as completed.`);
+      } else {
+        replyAndContinue(`I could not find an open task matching "${completeMatch[1].trim()}". Say show tasks to hear your list.`);
+      }
+      return true;
+    }
+
+    // 4) Delete task
+    const deleteMatch = text.match(/^(?:delete|remove)\s+(?:the\s+)?task\s+(.+)$/i);
+    if (deleteMatch) {
+      commitUserMessage();
+      const query = deleteMatch[1].trim().toLowerCase();
+      const target = tasks.find((t) => t.title.toLowerCase().includes(query) || query.includes(t.title.toLowerCase()));
+      if (target) {
+        setTasks((prev) => prev.filter((t) => t.id !== target.id));
+        setEngine('tasks');
+        replyAndContinue(`Deleted task "${target.title}".`);
+      } else {
+        replyAndContinue(`I could not find a task matching "${deleteMatch[1].trim()}".`);
+      }
+      return true;
+    }
+
+    if (/^(?:clear|remove)\s+(?:all\s+)?completed\s+tasks?$/i.test(text)) {
+      commitUserMessage();
+      const completedCount = tasks.filter((t) => t.status === 'Completed').length;
+      setTasks((prev) => prev.filter((t) => t.status !== 'Completed'));
+      replyAndContinue(completedCount > 0 ? `Cleared ${completedCount} completed task(s).` : 'There were no completed tasks to clear.');
+      return true;
+    }
+
+    if (/^(?:clear|delete|remove)\s+all\s+tasks?$/i.test(text)) {
+      commitUserMessage();
+      setTasks([]);
+      setEngine('tasks');
+      replyAndContinue('All tasks have been cleared from your device.');
+      return true;
+    }
+
+    // 5) Plan / generate tasks
+    const planMatch =
+      text.match(/^(?:plan|create|generate|break down|make)\s+(?:a\s+)?(?:sprint|plan|task plan|tasks|checklist)\s+(?:for|on|to)?\s*[:\-]?\s*(.+)$/i) ||
+      text.match(/^(?:auto[- ]?generate|generate)\s+tasks?\s+(?:for|on)?\s*[:\-]?\s*(.+)$/i) ||
+      text.match(/^sprint\s+for\s+(.+)$/i);
+    if (planMatch) {
+      commitUserMessage();
+      const goal = planMatch[1].trim();
+      setEngine('tasks');
+      setTaskPrompt(goal);
+      const created = await generateTasksForGoal(goal, Math.max(taskCount, 8));
+      replyAndContinue(
+        created.length > 0
+          ? `Task plan ready. I added ${created.length} tasks for ${goal} to Task Automation.`
+          : 'I could not generate the task plan right now. Please try again.',
+      );
+      return true;
+    }
+
+    // 6) Find academic papers (live arXiv)
+    const papersMatch =
+      text.match(/^(?:find|search|get|show|fetch)\s+(?:me\s+)?(?:latest\s+|new\s+|recent\s+)?(?:research\s+)?papers?(?:\s+(?:on|about|for))?\s*[:\-]?\s*(.*)$/i) ||
+      text.match(/^latest\s+(?:research\s+)?papers?$/i);
+    if (papersMatch) {
+      commitUserMessage();
+      const topic = (papersMatch[1] || '').trim();
+      setEngine('papers');
+      setPaperQuery(topic);
+      if (!topic) {
+        const list = await loadLatestPapers(true);
+        replyAndContinue(
+          list.length > 0
+            ? `Loaded ${list.length} latest real-time papers from arXiv. Open Academic Papers to read them.`
+            : 'No papers could be loaded right now. Please try again shortly.',
+        );
+        return true;
+      }
+      const list = await searchPapers(topic);
+      replyAndContinue(
+        list.length > 0
+          ? `Found ${list.length} verified paper(s) on ${topic}. They are open in the Academic Papers tab.`
+          : `I could not find papers on ${topic}. Try a broader topic.`,
+      );
+      return true;
+    }
+
+    // 7) Deep research report
+    const researchMatch =
+      text.match(/^(?:start\s+)?(?:deep\s+)?research\s+(?:on|about|for)\s+(.+)$/i) ||
+      text.match(/^(?:analyze|deep[- ]?research)\s+(?:project\s+)?(?:idea\s+)?(.+)$/i);
+    if (researchMatch) {
+      commitUserMessage();
+      const topic = researchMatch[1].trim();
+      setEngine('research');
+      setResearchTopic(topic);
+      setResearchTech('');
+      const ok = await runResearch(topic, '');
+      replyAndContinue(
+        ok
+          ? `Deep research on ${topic} is ready in the Project Research tab with live verified academic papers.`
+          : `I could not complete the research report on ${topic} right now. Please try again.`,
+      );
+      return true;
+    }
+
+    // 8) Device automation commands
+    if (/^(?:enable|turn on|allow|start)\s+(?:device\s+)?notifications?$/i.test(text)) {
+      commitUserMessage();
+      const permission = await requestDeviceNotifications();
+      replyAndContinue(
+        permission === 'granted'
+          ? 'Device notifications are now enabled with your permission.'
+          : permission === 'unsupported'
+          ? 'This browser does not support device notifications.'
+          : 'Notification permission was not granted. You can allow it from the browser address bar.',
+      );
+      return true;
+    }
+
+    if (
+      /^(?:export|add|sync)\s+(?:my\s+)?tasks?\s+to\s+(?:my\s+)?calendar$/i.test(text) ||
+      /^(?:open|show)\s+(?:my\s+)?calendar$/i.test(text)
+    ) {
+      commitUserMessage();
+      const ok = exportTasksToCalendar();
+      replyAndContinue(
+        ok
+          ? 'I exported your open tasks as a calendar file. Open the downloaded dot ics file to add them to your device calendar.'
+          : 'There are no open tasks to export to your calendar.',
+      );
+      return true;
+    }
+
+    if (/^share\s+(?:my\s+)?tasks?$/i.test(text)) {
+      commitUserMessage();
+      await shareTasksToDevice();
+      replyAndContinue('I have prepared your task plan to share from this device.');
+      return true;
+    }
+
+    if (/^(?:open|show|go to)\s+(?:the\s+)?(?:voice|voice ai)(?:\s+tab|\s+mode)?$/i.test(text)) {
+      commitUserMessage();
+      setEngine('voice');
+      replyAndContinue('Voice AI is ready.');
+      return true;
+    }
+
+    // Not a local automation command — let conversational AI answer.
+    if (lower === 'stop' || lower === 'exit voice' || lower === 'end conversation') {
+      commitUserMessage();
+      endVoiceConversation();
+      return true;
+    }
+
+    return false;
+  };
+
+  sendVoiceMessageRef.current = (text: string) => {
+    void (async () => {
+      const handled = await executeVoiceCommand(text);
+      if (!handled) await sendChatMessage(text, { fromVoice: true });
+    })();
   };
 
   // Helper to render formatted code blocks with copy button
@@ -1528,29 +2032,50 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                     </form>
                   </div>
 
-                  <div className="w-full max-w-md mx-auto text-left bg-white p-3.5 rounded-xl border border-[#DCE3EE] text-[11px] space-y-1.5">
-                    <p className="font-semibold text-[#0F172A]">Voice Capabilities:</p>
+                  <div className="w-full max-w-md mx-auto text-left bg-white p-3.5 rounded-xl border border-[#DCE3EE] text-[11px] space-y-2">
+                    <p className="font-semibold text-[#0F172A]">Voice Capabilities &amp; Voice-to-Automation:</p>
                     <ul className="space-y-1 text-[#475569] list-disc list-inside">
                       <li>Hands-free AI voice conversation loop — listens, replies aloud, then listens again</li>
                       <li>Bilingual speech recognition &amp; natural voice synthesis (English &amp; Tamil)</li>
-                      <li>Live speech-to-text transcription with tap-to-interrupt support</li>
+                      <li>Voice automation commands with your microphone permission — no hidden OS access</li>
                     </ul>
+                    <div className="pt-1.5 border-t border-[#EEF3F8]">
+                      <p className="font-semibold text-[#0F172A] mb-1">Try saying:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          '"Add task finish landing page"',
+                          '"Complete task landing page"',
+                          '"Plan sprint for AI attendance app"',
+                          '"Deep research on crop disease detection"',
+                          '"Find papers on transformers"',
+                          '"Enable notifications"',
+                          '"Export my tasks to calendar"',
+                        ].map((example) => (
+                          <span
+                            key={example}
+                            className="px-2 py-0.5 rounded-md bg-[#EEF3F8] text-[#0F766E] border border-[#DCE3EE] text-[10px] font-medium"
+                          >
+                            {example}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
 
               {/* ================= MODE 3: AI TASK AUTOMATION & SPRINT PLANNER ================= */}
               {engine === 'tasks' && (
-                <div className="flex-1 p-4 flex flex-col h-full overflow-hidden space-y-4">
+                <div className="flex-1 p-4 flex flex-col h-full overflow-y-auto space-y-3">
                   <div className="bg-white border border-[#DCE3EE] rounded-xl p-4 shadow-xs space-y-3 shrink-0">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Wand2 className="w-4 h-4 text-[#0F766E]" />
                         <h3 className="font-display text-sm font-bold text-[#0F172A]">
-                          AI Sprint Task Automation
+                          AI Task Automation &amp; Voice Control
                         </h3>
                       </div>
-                      <span className="text-[11px] font-mono text-[#0F766E] font-semibold">
+                      <span className="text-[11px] font-mono text-[#0F766E] font-semibold shrink-0">
                         {tasks.filter((t) => t.status === 'Completed').length}/{tasks.length} Completed
                       </span>
                     </div>
@@ -1560,24 +2085,115 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         type="text"
                         value={taskPrompt}
                         onChange={(e) => setTaskPrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleGenerateTasks();
+                          }
+                        }}
                         placeholder="Enter project goal (e.g. Build an E-commerce Cart in React)..."
                         className="flex-1 px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                       />
+                      <select
+                        value={taskCount}
+                        onChange={(e) => setTaskCount(Number(e.target.value))}
+                        aria-label="Number of tasks to generate"
+                        title="Number of tasks to generate"
+                        className="px-2 py-2 rounded-lg border border-[#CBD5E1] text-xs bg-white text-[#334155]"
+                      >
+                        <option value={8}>8 tasks</option>
+                        <option value={15}>15 tasks</option>
+                        <option value={25}>25 tasks</option>
+                      </select>
                       <button
                         type="button"
                         onClick={handleGenerateTasks}
                         disabled={!taskPrompt.trim() || taskGenerating}
-                        className="px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                        className="px-3.5 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>{taskGenerating ? 'Generating...' : 'Auto-Generate Tasks'}</span>
+                        <span>{taskGenerating ? 'Generating...' : 'Auto-Generate'}</span>
                       </button>
+                    </div>
+
+                    {taskError && (
+                      <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-2">
+                        {taskError}
+                      </p>
+                    )}
+
+                    {/* Device / System automation with explicit permissions */}
+                    <div className="rounded-xl bg-[#F7F9FC] border border-[#DCE3EE] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-semibold text-[#0F172A]">
+                          Device Automation (runs with your permission on phone &amp; laptop)
+                        </p>
+                        <span className="text-[10px] text-[#64748B] font-mono">Auto-saved offline</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEngine('voice')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#0F766E]/30 bg-white text-[11px] font-semibold text-[#0F766E] hover:bg-[#EEF3F8] cursor-pointer"
+                        >
+                          <Mic className="w-3.5 h-3.5" />
+                          <span>Voice Control</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void requestDeviceNotifications()}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            notifyPermission === 'granted'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                              : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#EEF3F8]'
+                          }`}
+                        >
+                          <span>
+                            {notifyPermission === 'granted'
+                              ? 'Notifications On'
+                              : notifyPermission === 'denied'
+                              ? 'Notifications Blocked'
+                              : notifyPermission === 'unsupported'
+                              ? 'Notifications N/A'
+                              : 'Enable Notifications'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={exportTasksToCalendar}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[11px] font-semibold text-[#334155] hover:bg-[#EEF3F8] cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Export to Calendar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void shareTasksToDevice()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[11px] font-semibold text-[#334155] hover:bg-[#EEF3F8] cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Share Tasks</span>
+                        </button>
+                      </div>
+                      {notifyPermission === 'denied' && (
+                        <p className="text-[10px] text-amber-700">
+                          Notifications are blocked in browser site settings. Open the lock icon in the address bar and allow notifications, then try again.
+                        </p>
+                      )}
+                      {automationStatus && (
+                        <p className="text-[10px] text-[#0F766E] bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5">
+                          {automationStatus}
+                        </p>
+                      )}
+                      <p className="text-[10px] text-[#64748B] leading-relaxed">
+                        BridgeMate only uses browser-approved permissions (microphone, notifications, calendar file download, share sheet). It never silently controls other apps on your device. Say &ldquo;Add task ...&rdquo;, &ldquo;Complete task ...&rdquo;, or &ldquo;Plan sprint for ...&rdquo; in Voice AI.
+                      </p>
                     </div>
                   </div>
 
                   {/* Task Filter */}
                   <div className="flex items-center justify-between text-xs px-1 shrink-0">
-                    <div className="flex gap-1.5">
+                    <div className="flex gap-1.5 flex-wrap">
                       {(['all', 'To Do', 'In Progress', 'Completed'] as const).map((st) => (
                         <button
                           key={st}
@@ -1596,6 +2212,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       onClick={() => {
                         if (confirm('Clear all tasks from the dashboard?')) {
                           setTasks([]);
+                          setAutomationStatus('All tasks cleared.');
                         }
                       }}
                       className="text-[#64748B] hover:text-red-600 text-[11px] underline cursor-pointer"
@@ -1606,6 +2223,11 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
                   {/* Task List */}
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                    {tasks.filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter)).length === 0 && (
+                      <div className="text-center text-xs text-[#64748B] bg-white border border-dashed border-[#CBD5E1] rounded-xl p-6">
+                        No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in Voice AI.
+                      </div>
+                    )}
                     {tasks
                       .filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter))
                       .map((task) => (
@@ -1682,10 +2304,15 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
               {engine === 'research' && (
                 <div className="flex-1 p-4 flex flex-col h-full overflow-hidden space-y-4">
                   <form onSubmit={handleGenerateResearch} className="bg-white border border-[#DCE3EE] rounded-xl p-4 shadow-xs space-y-3 shrink-0">
-                    <h3 className="font-display text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-[#0F766E]" />
-                      Project Concept & Architecture Research
-                    </h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-[#0F766E]" />
+                        Deep Research &amp; Architecture Report
+                      </h3>
+                      <span className="text-[10px] font-mono text-[#0F766E] bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+                        Live arXiv Papers Included
+                      </span>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <input
                         type="text"
@@ -1709,7 +2336,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       className="w-full py-2.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors cursor-pointer flex items-center justify-center gap-2"
                     >
                       {researchBusy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      <span>{researchBusy ? 'Generating Research Report...' : 'Analyze Concept & Generate Roadmap'}</span>
+                      <span>{researchBusy ? 'Deep Research in Progress...' : 'Deep Research & Generate Report'}</span>
                     </button>
                   </form>
 
@@ -1721,13 +2348,13 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       <div className="space-y-4">
                         <div className="flex items-center justify-between pb-2 border-b border-[#DCE3EE]">
                           <span className="font-mono text-xs font-bold text-[#0F766E]">
-                            Architecture & Development Report
+                            Deep Research Report
                           </span>
                           <button
                             type="button"
                             onClick={() => {
-                              navigator.clipboard.writeText(researchReport);
-                              alert('Research report copied to clipboard!');
+                              navigator.clipboard?.writeText(researchReport);
+                              setAutomationStatus('Research report copied to clipboard.');
                             }}
                             className="inline-flex items-center gap-1 text-xs text-[#0F766E] hover:underline cursor-pointer font-medium"
                           >
@@ -1735,15 +2362,67 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                             <span>Copy Report</span>
                           </button>
                         </div>
-                        <div className="text-xs sm:text-sm text-[#0F172A] leading-relaxed whitespace-pre-line font-sans">
-                          {researchReport}
+                        <div className="text-xs sm:text-sm text-[#0F172A] leading-relaxed font-sans">
+                          {renderMessageContent(researchReport, 'research-report')}
                         </div>
+
+                        {researchPapers.length > 0 && (
+                          <div className="pt-3 border-t border-[#DCE3EE] space-y-2">
+                            <p className="text-xs font-bold text-[#0F766E] flex items-center gap-1.5">
+                              <BookOpen className="w-3.5 h-3.5" />
+                              Live Verified Research Papers (arXiv)
+                            </p>
+                            {researchPapers.map((p, idx) => (
+                              <div key={`research-paper-${p.id}-${idx}`} className="bg-[#F7F9FC] border border-[#DCE3EE] rounded-lg p-2.5 space-y-1">
+                                <p className="text-[11px] font-semibold text-[#0F172A] leading-snug">
+                                  [{idx + 1}] {p.title}
+                                </p>
+                                <p className="text-[10px] text-[#64748B]">
+                                  {p.authors.slice(0, 3).join(', ')} · {p.journalOrCategory} · {p.year}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-3 pt-1 text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEngine('chat');
+                                      void sendChatMessage(`Please summarize and explain the key findings of this academic paper:\n"${p.title}"\nAbstract: ${p.abstract.slice(0, 400)}`);
+                                    }}
+                                    className="text-[#0F766E] font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Wand2 className="w-3 h-3" />
+                                    <span>Summarize with AI</span>
+                                  </button>
+                                  <a
+                                    href={p.sourceLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#64748B] hover:text-[#0F172A] inline-flex items-center gap-1 font-medium"
+                                  >
+                                    <span>Paper Source</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                  {p.pdfUrl && (
+                                    <a
+                                      href={p.pdfUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-[#0F766E] font-semibold inline-flex items-center gap-1"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>PDF</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2 text-[#64748B]">
                         <BookOpen className="w-8 h-8 text-[#94A3B8]" />
                         <p className="text-xs">
-                          Enter your project idea above to get a structured academic and engineering report: problem statement, architecture design, development roadmap, and learning resources.
+                          Enter your project idea above to get a deep, real-time research report: problem statement, architecture design, development roadmap, learning resources, and live verified papers from arXiv.
                         </p>
                       </div>
                     )}
@@ -1751,23 +2430,51 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                 </div>
               )}
 
-              {/* ================= MODE 5: ACADEMIC RESEARCH PAPER SEARCH ================= */}
+              {/* ================= MODE 5: REAL-TIME ACADEMIC PAPERS (LIVE DAILY FEED) ================= */}
               {engine === 'papers' && (
-                <div className="flex-1 p-4 flex flex-col h-full overflow-hidden space-y-4">
-                  <form onSubmit={handleSearchPapers} className="bg-white border border-[#DCE3EE] rounded-xl p-3.5 shadow-xs space-y-2 shrink-0">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <BookOpen className="w-4 h-4 text-[#0F766E]" />
-                        <h3 className="font-display text-sm font-bold text-[#0F172A]">
-                          Academic Research Paper Search (arXiv Verified)
+                <div className="flex-1 p-4 flex flex-col h-full overflow-hidden space-y-3">
+                  <div className="bg-white border border-[#DCE3EE] rounded-xl p-3.5 shadow-xs space-y-2.5 shrink-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <BookOpen className="w-4 h-4 text-[#0F766E] shrink-0" />
+                        <h3 className="font-display text-sm font-bold text-[#0F172A] truncate">
+                          Real-Time Academic Papers (arXiv Verified)
                         </h3>
                       </div>
-                      <span className="text-[10px] font-mono text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        Official Academic Archive
+                      <span className="text-[10px] font-mono text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 inline-flex items-center gap-1 shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Auto-updated Daily
                       </span>
                     </div>
 
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[10px] text-[#64748B]">
+                        {papersSource === 'latest' ? (
+                          <>
+                            Showing the newest papers across AI, ML, NLP, CV &amp; Software Engineering
+                            {papersUpdatedAt ? ` · Last updated ${formatFeedTime(papersUpdatedAt)}` : ''}
+                          </>
+                        ) : (
+                          <>Showing search results for &ldquo;{paperQuery || 'your query'}&rdquo;</>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaperQuery('');
+                            void loadLatestPapers(true);
+                          }}
+                          disabled={papersRefreshing || papersLoading}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#0F766E]/30 text-[11px] font-semibold text-[#0F766E] hover:bg-[#EEF3F8] disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${papersRefreshing ? 'animate-spin' : ''}`} />
+                          <span>{papersSource === 'latest' ? 'Refresh Now' : 'Show Latest'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleSearchPapers} className="flex gap-2">
                       <input
                         type="text"
                         value={paperQuery}
@@ -1783,14 +2490,19 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         <Search className="w-3.5 h-3.5" />
                         <span>{papersLoading ? 'Searching...' : 'Search'}</span>
                       </button>
-                    </div>
-                  </form>
+                    </form>
+                  </div>
 
-                  {papersError && <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded-lg border border-amber-200">{papersError}</p>}
+                  {papersError && <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded-lg border border-amber-200 shrink-0">{papersError}</p>}
 
                   {/* Papers List */}
                   <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-                    {papers.length > 0 ? (
+                    {papersLoading && papers.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center text-center p-8 space-y-2 text-[#64748B]">
+                        <RefreshCw className="w-6 h-6 animate-spin text-[#0F766E]" />
+                        <p className="text-xs">Fetching the latest research papers from arXiv in real time...</p>
+                      </div>
+                    ) : papers.length > 0 ? (
                       papers.map((p) => (
                         <div key={p.id} className="bg-white border border-[#DCE3EE] rounded-xl p-4 shadow-xs space-y-2.5">
                           <div className="flex items-start justify-between gap-2">
@@ -1827,7 +2539,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                               type="button"
                               onClick={() => {
                                 setEngine('chat');
-                                sendChatMessage(`Please summarize and explain the key findings of this academic paper:\n"${p.title}"\nAbstract: ${p.abstract.slice(0, 300)}...`);
+                                void sendChatMessage(`Please summarize and explain the key findings of this academic paper:\n"${p.title}"\nAbstract: ${p.abstract.slice(0, 400)}`);
                               }}
                               className="text-[#0F766E] font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
                             >
@@ -1852,7 +2564,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2 text-[#64748B]">
                           <BookOpen className="w-8 h-8 text-[#94A3B8]" />
                           <p className="text-xs">
-                            Search for peer-reviewed research papers across Artificial Intelligence, Web Systems, Databases, Robotics, and Computer Science.
+                            No papers to display yet. Refresh the live daily feed, or search for research papers across Artificial Intelligence, Web Systems, Databases, Robotics, and Computer Science.
                           </p>
                         </div>
                       )

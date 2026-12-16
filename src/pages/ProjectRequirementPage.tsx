@@ -33,7 +33,7 @@ export const ProjectRequirementPage: React.FC<ProjectRequirementPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState<{
-    requirementCode: string;
+    customerName: string;
     createdAt: string;
     projectName: string;
     requiredServices: string[];
@@ -152,7 +152,7 @@ export const ProjectRequirementPage: React.FC<ProjectRequirementPageProps> = ({
         throw new Error(data.error || 'Submission failed.');
       }
       setSubmitted({
-        requirementCode: data.requirementCode,
+        customerName: String(data.customerName || form.fullName).trim(),
         createdAt: data.createdAt,
         projectName: form.projectName,
         requiredServices: form.requiredServices,
@@ -188,8 +188,8 @@ export const ProjectRequirementPage: React.FC<ProjectRequirementPageProps> = ({
               <p className="text-xs uppercase tracking-wider text-[#334155]/65">
                 {t.requirement.successIdLabel}
               </p>
-              <p className="font-mono text-2xl font-bold text-[#0F766E] tabular-nums">
-                {submitted.requirementCode}
+              <p className="font-display text-2xl font-bold text-[#0F766E]">
+                {submitted.customerName}
               </p>
               <p className="text-xs text-[#334155]/75">
                 {t.requirement.servicesSummaryLabel} {submitted.requiredServices.join(', ')}

@@ -166,15 +166,32 @@ export async function ensureBaselineSeed(): Promise<void> {
       } else if (item.key === 'site') {
         const val = existing[0].value || {};
         const legacyEmail = ['tnesh833', 'gmail.com'].join('@');
+        const currentBrand = String(val.brandName || '').trim();
+        const needsBrandRename =
+          !currentBrand ||
+          currentBrand === 'IDEA BRIDGE' ||
+          currentBrand === 'IdeaBridge' ||
+          currentBrand === 'ideabridge1' ||
+          currentBrand === 'brigemate';
+        const currentDomain = String(val.domainName || '').trim();
+        const needsDomainRename =
+          !currentDomain ||
+          currentDomain === 'ideabridge.platform' ||
+          currentDomain === 'ideabridge1.vercel.app' ||
+          currentDomain === 'brigemate.vercel.app';
         if (
           val.adminNotificationEmail === legacyEmail ||
-          val.officialContactEmail === legacyEmail
+          val.officialContactEmail === legacyEmail ||
+          needsBrandRename ||
+          needsDomainRename
         ) {
           await db
             .update(siteSettings)
             .set({
               value: {
                 ...val,
+                ...(needsBrandRename ? { brandName: DEFAULT_SITE_CONFIG.brandName } : {}),
+                ...(needsDomainRename ? { domainName: DEFAULT_SITE_CONFIG.domainName } : {}),
                 adminNotificationEmail:
                   val.adminNotificationEmail === legacyEmail
                     ? 'db7059858@gmail.com'

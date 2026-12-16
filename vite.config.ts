@@ -14,8 +14,8 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         manifest: {
           id: '/',
-          name: 'IDEA BRIDGE',
-          short_name: 'IdeaBridge',
+          name: 'ideabridge-mate',
+          short_name: 'ideabridge-mate',
           description: 'Your Ideas. Our Bridge. Endless Possibilities.',
           theme_color: '#0B1320',
           background_color: '#F7F9FC',
