@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "buildCommand": "npm run build",
+  "buildCommand": "env -u npm_config_cache_dir -u NPM_CONFIG_CACHE_DIR npm run build",
   "outputDirectory": "dist",
-  "installCommand": "npm install --legacy-peer-deps --no-audit --no-fund --loglevel=error",
+  "installCommand": "env -u npm_config_cache_dir -u NPM_CONFIG_CACHE_DIR npm install --legacy-peer-deps --no-audit --no-fund",
   "functions": {
     "api/index.ts": {
       "includeFiles": "dist/**"
