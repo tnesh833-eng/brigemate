@@ -74,7 +74,10 @@ import {
 import { getGeminiClient } from './src/lib/gemini-server.ts';
 import { callAiCompletion, searchAcademicPapers } from './src/lib/ai-assistant-server.ts';
 import {
+  FOUNDER_EMAIL,
+  hasHttpEmailProvider,
   sendAdminCallBookingEmail,
+  sendAdminContactEmail,
   sendAdminInquiryEmail,
   sendAdminRequirementEmail,
   sendAdminShowcaseEmail,
@@ -107,6 +110,17 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(cookieParser());
 app.use(express.json({ limit: '6mb' }));
+
+async function dispatchNotificationEmail(promise: Promise<unknown>, label: string): Promise<void> {
+  const guarded = promise.catch((err) => console.error(`${label}:`, err));
+  if (hasHttpEmailProvider()) {
+    // HTTP email APIs respond quickly, so awaiting guarantees delivery even in serverless environments.
+    await guarded;
+  } else {
+    // SMTP can be slow/blocked on some hosts (e.g. free Render); don't delay the user response.
+    void guarded;
+  }
+}
 
 // ==========================================
 // FILE UPLOAD STORAGE & SECURITY
@@ -1869,15 +1883,18 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    void sendAdminShowcaseEmail(adminEmail, {
-      submissionCode,
-      title: inserted[0].title,
-      category: inserted[0].category,
-      developerName: inserted[0].displayName,
-      institutionName: inserted[0].institutionName,
-      collegeName: inserted[0].collegeName,
-      contactEmail: inserted[0].contactEmail,
-    }).catch((err) => console.error('Showcase admin email failed:', err));
+    await dispatchNotificationEmail(
+      sendAdminShowcaseEmail(adminEmail, {
+        submissionCode,
+        title: inserted[0].title,
+        category: inserted[0].category,
+        developerName: inserted[0].displayName,
+        institutionName: inserted[0].institutionName,
+        collegeName: inserted[0].collegeName,
+        contactEmail: inserted[0].contactEmail,
+      }),
+      'Showcase admin email failed',
+    );
 
     res.status(201).json({
       id: inserted[0].id,
@@ -2522,19 +2539,22 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    void sendAdminRequirementEmail(adminEmail, {
-      requirementCode,
-      fullName,
-      email,
-      contactNumber,
-      whatsappNumber,
-      projectName,
-      projectCategory,
-      requiredServices,
-      projectDescription,
-      budget,
-      expectedDeliveryDate,
-    }).catch((err) => console.error('Requirement email dispatch failed:', err));
+    await dispatchNotificationEmail(
+      sendAdminRequirementEmail(adminEmail, {
+        requirementCode,
+        fullName,
+        email,
+        contactNumber,
+        whatsappNumber,
+        projectName,
+        projectCategory,
+        requiredServices,
+        projectDescription,
+        budget,
+        expectedDeliveryDate,
+      }),
+      'Requirement email dispatch failed',
+    );
 
     res.status(201).json({
       id: inserted[0].id,
@@ -3221,6 +3241,18 @@ app.post('/api/contact', async (req: Request, res: Response) => {
       status: 'Unread',
     });
 
+    const contactAdminEmail =
+      String(process.env['ADMIN_EMAIL'] || '').trim() || FOUNDER_EMAIL;
+    await dispatchNotificationEmail(
+      sendAdminContactEmail(contactAdminEmail, {
+        name: name.slice(0, 120),
+        email: email.slice(0, 160),
+        subject: subject.slice(0, 180),
+        message: message.slice(0, 4000),
+      }),
+      'Contact notification email failed',
+    );
+
     res.status(201).json({ ok: true, message: 'Message received. Thank you for reaching out.' });
   } catch (error) {
     console.error('Contact message failed:', error);
@@ -3306,18 +3338,21 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    void sendAdminCallBookingEmail(adminEmail, {
-      bookingCode,
-      fullName,
-      email,
-      phone,
-      whatsappNumber,
-      callTopic,
-      meetingMode,
-      preferredDate,
-      preferredTimeSlot,
-      notes,
-    }).catch((err) => console.error('Call booking email failed:', err));
+    await dispatchNotificationEmail(
+      sendAdminCallBookingEmail(adminEmail, {
+        bookingCode,
+        fullName,
+        email,
+        phone,
+        whatsappNumber,
+        callTopic,
+        meetingMode,
+        preferredDate,
+        preferredTimeSlot,
+        notes,
+      }),
+      'Call booking email failed',
+    );
 
     res.status(201).json({
       id: inserted[0].id,

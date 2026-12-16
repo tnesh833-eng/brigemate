@@ -1,5 +1,7 @@
 import nodemailer from 'nodemailer';
 
+export const FOUNDER_EMAIL = 'db7059858@gmail.com';
+
 function createMailTransporter(host: string, port: number, user: string, pass: string) {
   return nodemailer.createTransport({
     host,
@@ -10,6 +12,207 @@ function createMailTransporter(host: string, port: number, user: string, pass: s
     greetingTimeout: 8000,
     socketTimeout: 10000,
   });
+}
+
+export function hasHttpEmailProvider(): boolean {
+  return Boolean(
+    process.env['RESEND_API_KEY'] ||
+    process.env['BREVO_API_KEY'] ||
+    process.env['SENDGRID_API_KEY'],
+  );
+}
+
+interface OutgoingMail {
+  to: string;
+  cc?: string;
+  replyTo?: string;
+  subject: string;
+  text: string;
+}
+
+interface DeliveryResult {
+  ok: boolean;
+  configured: boolean;
+  provider: 'resend' | 'brevo' | 'sendgrid' | 'smtp' | 'none';
+  error?: string;
+}
+
+function parseAddress(value: string): { name: string; email: string } {
+  const match = value.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (match) {
+    return { name: match[1].replace(/^["']|["']$/g, '').trim() || 'IDEA BRIDGE', email: match[2].trim() };
+  }
+  return { name: 'IDEA BRIDGE', email: value.trim() };
+}
+
+async function sendWithResend(apiKey: string, mail: OutgoingMail): Promise<DeliveryResult> {
+  const from =
+    process.env['RESEND_FROM'] ||
+    process.env['EMAIL_FROM'] ||
+    `IdeaBridge <onboarding@resend.dev>`;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [mail.to],
+        cc: mail.cc ? [mail.cc] : undefined,
+        reply_to: mail.replyTo,
+        subject: mail.subject,
+        text: mail.text,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error('Resend email failed:', res.status, detail.slice(0, 500));
+      return { ok: false, configured: true, provider: 'resend', error: `HTTP ${res.status}` };
+    }
+    return { ok: true, configured: true, provider: 'resend' };
+  } catch (error) {
+    console.error('Resend email error:', error);
+    return {
+      ok: false,
+      configured: true,
+      provider: 'resend',
+      error: error instanceof Error ? error.message : 'unknown',
+    };
+  }
+}
+
+async function sendWithBrevo(apiKey: string, mail: OutgoingMail): Promise<DeliveryResult> {
+  const sender = parseAddress(
+    process.env['EMAIL_FROM'] ||
+      process.env['SMTP_FROM'] ||
+      process.env['SMTP_USER'] ||
+      FOUNDER_EMAIL,
+  );
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: sender.name, email: sender.email },
+        to: [{ email: mail.to }],
+        cc: mail.cc ? [{ email: mail.cc }] : undefined,
+        replyTo: mail.replyTo ? { email: mail.replyTo } : undefined,
+        subject: mail.subject,
+        textContent: mail.text,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error('Brevo email failed:', res.status, detail.slice(0, 500));
+      return { ok: false, configured: true, provider: 'brevo', error: `HTTP ${res.status}` };
+    }
+    return { ok: true, configured: true, provider: 'brevo' };
+  } catch (error) {
+    console.error('Brevo email error:', error);
+    return {
+      ok: false,
+      configured: true,
+      provider: 'brevo',
+      error: error instanceof Error ? error.message : 'unknown',
+    };
+  }
+}
+
+async function sendWithSendgrid(apiKey: string, mail: OutgoingMail): Promise<DeliveryResult> {
+  const sender = parseAddress(
+    process.env['EMAIL_FROM'] ||
+      process.env['SMTP_FROM'] ||
+      process.env['SMTP_USER'] ||
+      FOUNDER_EMAIL,
+  );
+  try {
+    const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        personalizations: [
+          {
+            to: [{ email: mail.to }],
+            cc: mail.cc ? [{ email: mail.cc }] : undefined,
+          },
+        ],
+        from: { email: sender.email, name: sender.name },
+        reply_to: mail.replyTo ? { email: mail.replyTo } : undefined,
+        subject: mail.subject,
+        content: [{ type: 'text/plain', value: mail.text }],
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error('SendGrid email failed:', res.status, detail.slice(0, 500));
+      return { ok: false, configured: true, provider: 'sendgrid', error: `HTTP ${res.status}` };
+    }
+    return { ok: true, configured: true, provider: 'sendgrid' };
+  } catch (error) {
+    console.error('SendGrid email error:', error);
+    return {
+      ok: false,
+      configured: true,
+      provider: 'sendgrid',
+      error: error instanceof Error ? error.message : 'unknown',
+    };
+  }
+}
+
+async function deliverEmail(mail: OutgoingMail): Promise<DeliveryResult> {
+  if (!mail.to) {
+    return { ok: false, configured: false, provider: 'none', error: 'Missing recipient email' };
+  }
+
+  const resendKey = process.env['RESEND_API_KEY'];
+  if (resendKey) return sendWithResend(resendKey, mail);
+
+  const brevoKey = process.env['BREVO_API_KEY'];
+  if (brevoKey) return sendWithBrevo(brevoKey, mail);
+
+  const sendgridKey = process.env['SENDGRID_API_KEY'];
+  if (sendgridKey) return sendWithSendgrid(sendgridKey, mail);
+
+  const host = process.env['SMTP_HOST'];
+  const port = Number(process.env['SMTP_PORT'] || 587);
+  const user = process.env['SMTP_USER'];
+  const pass = process.env['SMTP_PASS'];
+  if (!host || !user || !pass) {
+    return { ok: false, configured: false, provider: 'none' };
+  }
+
+  try {
+    const transporter = createMailTransporter(host, port, user, pass);
+    await transporter.sendMail({
+      from: process.env['SMTP_FROM'] || user,
+      to: mail.to,
+      cc: mail.cc,
+      replyTo: mail.replyTo,
+      subject: mail.subject,
+      text: mail.text,
+    });
+    return { ok: true, configured: true, provider: 'smtp' };
+  } catch (error) {
+    console.error('SMTP email send failed:', error);
+    return {
+      ok: false,
+      configured: true,
+      provider: 'smtp',
+      error: error instanceof Error ? error.message : 'unknown',
+    };
+  }
 }
 
 export interface InquiryEmailPayload {
@@ -46,84 +249,80 @@ export async function sendAdminInquiryEmail(
   recipientEmail: string,
   payload: InquiryEmailPayload,
 ): Promise<{ status: string; detail: string }> {
-  const host = process.env['SMTP_HOST'];
-  const port = Number(process.env['SMTP_PORT'] || 587);
-  const user = process.env['SMTP_USER'];
-  const pass = process.env['SMTP_PASS'];
-  const from = process.env['SMTP_FROM'] || user || 'noreply@ideabridge.local';
-
-  if (!host || !user || !pass || !recipientEmail) {
+  if (!recipientEmail) {
     return {
       status: 'Saved (SMTP Not Configured)',
-      detail: 'Inquiry saved in database. Configure SMTP_HOST, SMTP_USER, and SMTP_PASS in server secrets to send live email.',
+      detail: 'Inquiry saved in database.',
     };
   }
 
-  try {
-    const transporter = createMailTransporter(host, port, user, pass);
+  const priceLabel =
+    payload.calculatedPriceInr === 0 || payload.pricingTier === 'FREE_FIRST_ORDER'
+      ? 'FREE (First Eligible Project — ₹0)'
+      : `₹${payload.calculatedPriceInr ?? 900} (Order #${payload.orderNumberForCustomer ?? 2})`;
 
-    const priceLabel =
-      payload.calculatedPriceInr === 0 || payload.pricingTier === 'FREE_FIRST_ORDER'
-        ? 'FREE (First Eligible Project — ₹0)'
-        : `₹${payload.calculatedPriceInr ?? 900} (Order #${payload.orderNumberForCustomer ?? 2})`;
+  const refFilesText =
+    payload.referenceFiles && payload.referenceFiles.length > 0
+      ? payload.referenceFiles.map((f) => `- ${f.name}: ${f.url}`).join('\n')
+      : 'None';
 
-    const refFilesText =
-      payload.referenceFiles && payload.referenceFiles.length > 0
-        ? payload.referenceFiles.map((f) => `- ${f.name}: ${f.url}`).join('\n')
-        : 'None';
+  const textBody = [
+    `New IDEA BRIDGE Service & Project Inquiry: ${payload.inquiryCode}`,
+    ``,
+    `Client Name: ${payload.name}`,
+    `Email: ${payload.email}`,
+    `LinkedIn Profile (Verified): ${payload.linkedinProfileUrl || 'Not provided'}`,
+    `Phone (Optional): ${payload.phone || 'Not provided'}`,
+    `City: ${payload.city || 'Not provided'}`,
+    `Education / Professional Background: ${payload.educationBackground || 'Not provided'}`,
+    `GitHub: ${payload.githubUrl || 'Not provided'}`,
+    `Portfolio: ${payload.portfolioUrl || 'Not provided'}`,
+    `Other Links: ${payload.otherLinks && payload.otherLinks.length > 0 ? payload.otherLinks.join(', ') : 'None'}`,
+    ``,
+    `Service Category: ${payload.websiteCategory}`,
+    `Project Title: ${payload.projectTitle}`,
+    `Order # for Customer: #${payload.orderNumberForCustomer ?? (payload.isFirstProject ? 1 : 2)}`,
+    `Calculated Pricing: ${priceLabel}`,
+    `Preferred Delivery Date: ${payload.preferredDeliveryDate || 'Flexible'}`,
+    payload.pptTopic ? `PPT Topic: ${payload.pptTopic} (${payload.slideCount || 10} slides)` : '',
+    ``,
+    `Project Description:`,
+    payload.projectDescription,
+    ``,
+    `Additional Requirements: ${payload.additionalRequirements || 'None'}`,
+    `Required Pages: ${payload.requiredPages || 'Not specified'}`,
+    `Required Features: ${payload.requiredFeatures || 'Not specified'}`,
+    `Reference Website: ${payload.referenceWebsites || 'None'}`,
+    `Reference Files:`,
+    refFilesText,
+    ``,
+    `Generated Summary:`,
+    payload.projectSummary || 'N/A',
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 
-    const textBody = [
-      `New IDEA BRIDGE Service & Project Inquiry: ${payload.inquiryCode}`,
-      ``,
-      `Client Name: ${payload.name}`,
-      `Email: ${payload.email}`,
-      `LinkedIn Profile (Verified): ${payload.linkedinProfileUrl || 'Not provided'}`,
-      `Phone (Optional): ${payload.phone || 'Not provided'}`,
-      `City: ${payload.city || 'Not provided'}`,
-      `Education / Professional Background: ${payload.educationBackground || 'Not provided'}`,
-      `GitHub: ${payload.githubUrl || 'Not provided'}`,
-      `Portfolio: ${payload.portfolioUrl || 'Not provided'}`,
-      `Other Links: ${payload.otherLinks && payload.otherLinks.length > 0 ? payload.otherLinks.join(', ') : 'None'}`,
-      ``,
-      `Service Category: ${payload.websiteCategory}`,
-      `Project Title: ${payload.projectTitle}`,
-      `Order # for Customer: #${payload.orderNumberForCustomer ?? (payload.isFirstProject ? 1 : 2)}`,
-      `Calculated Pricing: ${priceLabel}`,
-      `Preferred Delivery Date: ${payload.preferredDeliveryDate || 'Flexible'}`,
-      payload.pptTopic ? `PPT Topic: ${payload.pptTopic} (${payload.slideCount || 10} slides)` : '',
-      ``,
-      `Project Description:`,
-      payload.projectDescription,
-      ``,
-      `Additional Requirements: ${payload.additionalRequirements || 'None'}`,
-      `Required Pages: ${payload.requiredPages || 'Not specified'}`,
-      `Required Features: ${payload.requiredFeatures || 'Not specified'}`,
-      `Reference Website: ${payload.referenceWebsites || 'None'}`,
-      `Reference Files:`,
-      refFilesText,
-      ``,
-      `Generated Summary:`,
-      payload.projectSummary || 'N/A',
-    ]
-      .filter((line) => line !== undefined)
-      .join('\n');
+  const result = await deliverEmail({
+    to: recipientEmail,
+    replyTo: payload.email,
+    subject: `[IDEA BRIDGE] Project Inquiry ${payload.inquiryCode} — ${payload.projectTitle}`,
+    text: textBody,
+  });
 
-    await transporter.sendMail({
-      from,
-      to: recipientEmail,
-      replyTo: payload.email,
-      subject: `[IDEA BRIDGE] Project Inquiry ${payload.inquiryCode} — ${payload.projectTitle}`,
-      text: textBody,
-    });
-
+  if (result.ok) {
     return { status: 'Sent', detail: `Delivered to ${recipientEmail}` };
-  } catch (error) {
-    console.error('Admin email dispatch failed:', error);
+  }
+  if (!result.configured) {
     return {
-      status: 'Delivery Failed (Saved in DB)',
-      detail: 'Email dispatch failed; full inquiry remains saved in Admin Dashboard.',
+      status: 'Saved (SMTP Not Configured)',
+      detail:
+        'Inquiry saved in database. Configure RESEND_API_KEY (recommended on Render) or SMTP_HOST, SMTP_USER, and SMTP_PASS to send live email.',
     };
   }
+  return {
+    status: 'Delivery Failed (Saved in DB)',
+    detail: 'Email dispatch failed; full inquiry remains saved in Admin Dashboard.',
+  };
 }
 
 export interface ShowcaseInquiryEmailPayload {
@@ -140,56 +339,51 @@ export async function sendShowcaseProjectInquiryEmail(
   adminFallbackEmail: string,
   payload: ShowcaseInquiryEmailPayload,
 ): Promise<{ status: string; detail: string }> {
-  const host = process.env['SMTP_HOST'];
-  const port = Number(process.env['SMTP_PORT'] || 587);
-  const user = process.env['SMTP_USER'];
-  const pass = process.env['SMTP_PASS'];
-  const from = process.env['SMTP_FROM'] || user || 'noreply@ideabridge.local';
-
-  if (!host || !user || !pass || !creatorEmail) {
+  if (!creatorEmail) {
     return {
       status: 'Saved (SMTP Not Configured)',
       detail: 'Your inquiry was recorded securely for private creator & admin review without exposing private contact details.',
     };
   }
 
-  try {
-    const transporter = createMailTransporter(host, port, user, pass);
+  const textBody = [
+    `New Project Showcase Inquiry via IDEA BRIDGE`,
+    ``,
+    `Project: ${payload.projectTitle}`,
+    `Recipient Creator: ${payload.creatorDisplayName}`,
+    ``,
+    `From: ${payload.senderName}`,
+    `Reply Email: ${payload.senderEmail}`,
+    `Organization / Company: ${payload.organization || 'Not specified'}`,
+    ``,
+    `Message:`,
+    payload.message,
+    ``,
+    `--`,
+    `Sent through IDEA BRIDGE Project Showcase. Your personal email address remains hidden from public view.`,
+  ].join('\n');
 
-    const textBody = [
-      `New Project Showcase Inquiry via IDEA BRIDGE`,
-      ``,
-      `Project: ${payload.projectTitle}`,
-      `Recipient Creator: ${payload.creatorDisplayName}`,
-      ``,
-      `From: ${payload.senderName}`,
-      `Reply Email: ${payload.senderEmail}`,
-      `Organization / Company: ${payload.organization || 'Not specified'}`,
-      ``,
-      `Message:`,
-      payload.message,
-      ``,
-      `--`,
-      `Sent through IDEA BRIDGE Project Showcase. Your personal email address remains hidden from public view.`,
-    ].join('\n');
+  const result = await deliverEmail({
+    to: creatorEmail,
+    cc: adminFallbackEmail && adminFallbackEmail !== creatorEmail ? adminFallbackEmail : undefined,
+    replyTo: payload.senderEmail,
+    subject: `[IDEA BRIDGE Project Showcase] Inquiry for "${payload.projectTitle}"`,
+    text: textBody,
+  });
 
-    await transporter.sendMail({
-      from,
-      to: creatorEmail,
-      cc: adminFallbackEmail && adminFallbackEmail !== creatorEmail ? adminFallbackEmail : undefined,
-      replyTo: payload.senderEmail,
-      subject: `[IDEA BRIDGE Project Showcase] Inquiry for "${payload.projectTitle}"`,
-      text: textBody,
-    });
-
+  if (result.ok) {
     return { status: 'Sent Privately', detail: 'Delivered privately to the project creator via IDEA BRIDGE.' };
-  } catch (error) {
-    console.error('Showcase inquiry email failed:', error);
+  }
+  if (!result.configured) {
     return {
-      status: 'Delivery Failed (Saved in DB)',
-      detail: 'Email dispatch failed; your inquiry remains saved securely for moderation review.',
+      status: 'Saved (SMTP Not Configured)',
+      detail: 'Your inquiry was recorded securely for private creator & admin review without exposing private contact details.',
     };
   }
+  return {
+    status: 'Delivery Failed (Saved in DB)',
+    detail: 'Email dispatch failed; your inquiry remains saved securely for moderation review.',
+  };
 }
 
 export async function sendAdminRequirementEmail(
@@ -208,42 +402,31 @@ export async function sendAdminRequirementEmail(
     expectedDeliveryDate: string;
   },
 ): Promise<{ status: string }> {
-  const host = process.env['SMTP_HOST'];
-  const port = Number(process.env['SMTP_PORT'] || 587);
-  const user = process.env['SMTP_USER'];
-  const pass = process.env['SMTP_PASS'];
-  const from = process.env['SMTP_FROM'] || user || 'noreply@ideabridge.local';
-
-  if (!host || !user || !pass || !recipientEmail) {
+  if (!recipientEmail) {
     return { status: 'Saved (In-App Notification Active)' };
   }
 
-  try {
-    const transporter = createMailTransporter(host, port, user, pass);
+  const result = await deliverEmail({
+    to: recipientEmail,
+    replyTo: payload.email,
+    subject: `[IDEA BRIDGE] New Project Requirement ${payload.requirementCode} — ${payload.projectName}`,
+    text: [
+      `New Project Requirement Received: ${payload.requirementCode}`,
+      `Name: ${payload.fullName}`,
+      `Email: ${payload.email}`,
+      `Contact: ${payload.contactNumber} | WhatsApp: ${payload.whatsappNumber || payload.contactNumber}`,
+      `Project Name: ${payload.projectName} (${payload.projectCategory})`,
+      `Required Services: ${payload.requiredServices.join(', ')}`,
+      `Budget: ${payload.budget || 'Not specified'} | Delivery: ${payload.expectedDeliveryDate || 'Flexible'}`,
+      ``,
+      `Description:`,
+      payload.projectDescription,
+    ].join('\n'),
+  });
 
-    await transporter.sendMail({
-      from,
-      to: recipientEmail,
-      replyTo: payload.email,
-      subject: `[IDEA BRIDGE] New Project Requirement ${payload.requirementCode} — ${payload.projectName}`,
-      text: [
-        `New Project Requirement Received: ${payload.requirementCode}`,
-        `Name: ${payload.fullName}`,
-        `Email: ${payload.email}`,
-        `Contact: ${payload.contactNumber} | WhatsApp: ${payload.whatsappNumber || payload.contactNumber}`,
-        `Project Name: ${payload.projectName} (${payload.projectCategory})`,
-        `Required Services: ${payload.requiredServices.join(', ')}`,
-        `Budget: ${payload.budget || 'Not specified'} | Delivery: ${payload.expectedDeliveryDate || 'Flexible'}`,
-        ``,
-        `Description:`,
-        payload.projectDescription,
-      ].join('\n'),
-    });
-    return { status: 'Sent' };
-  } catch (error) {
-    console.error('Requirement email dispatch failed:', error);
-    return { status: 'Delivery Failed (Saved in DB)' };
-  }
+  if (result.ok) return { status: 'Sent' };
+  if (!result.configured) return { status: 'Saved (In-App Notification Active)' };
+  return { status: 'Delivery Failed (Saved in DB)' };
 }
 
 export async function sendAdminShowcaseEmail(
@@ -258,36 +441,26 @@ export async function sendAdminShowcaseEmail(
     contactEmail: string;
   },
 ): Promise<{ status: string }> {
-  const host = process.env['SMTP_HOST'];
-  const port = Number(process.env['SMTP_PORT'] || 587);
-  const user = process.env['SMTP_USER'];
-  const pass = process.env['SMTP_PASS'];
-  const from = process.env['SMTP_FROM'] || user || 'noreply@ideabridge.local';
-
-  if (!host || !user || !pass || !recipientEmail) {
+  if (!recipientEmail) {
     return { status: 'Saved (In-App Notification Active)' };
   }
 
-  try {
-    const transporter = createMailTransporter(host, port, user, pass);
+  const result = await deliverEmail({
+    to: recipientEmail,
+    replyTo: payload.contactEmail,
+    subject: `[IDEA BRIDGE] New Showcase Project ${payload.submissionCode} — ${payload.title}`,
+    text: [
+      `New Showcase Project Submitted for Review: ${payload.submissionCode}`,
+      `Project: ${payload.title} (${payload.category})`,
+      `Developer: ${payload.developerName}`,
+      `Institution / College: ${[payload.institutionName, payload.collegeName].filter(Boolean).join(' / ') || 'N/A'}`,
+      `Email: ${payload.contactEmail}`,
+    ].join('\n'),
+  });
 
-    await transporter.sendMail({
-      from,
-      to: recipientEmail,
-      subject: `[IDEA BRIDGE] New Showcase Project ${payload.submissionCode} — ${payload.title}`,
-      text: [
-        `New Showcase Project Submitted for Review: ${payload.submissionCode}`,
-        `Project: ${payload.title} (${payload.category})`,
-        `Developer: ${payload.developerName}`,
-        `Institution / College: ${[payload.institutionName, payload.collegeName].filter(Boolean).join(' / ') || 'N/A'}`,
-        `Email: ${payload.contactEmail}`,
-      ].join('\n'),
-    });
-    return { status: 'Sent' };
-  } catch (error) {
-    console.error('Showcase admin email failed:', error);
-    return { status: 'Delivery Failed (Saved in DB)' };
-  }
+  if (result.ok) return { status: 'Sent' };
+  if (!result.configured) return { status: 'Saved (In-App Notification Active)' };
+  return { status: 'Delivery Failed (Saved in DB)' };
 }
 
 export async function sendAdminCallBookingEmail(
@@ -305,41 +478,64 @@ export async function sendAdminCallBookingEmail(
     notes: string;
   },
 ): Promise<{ status: string }> {
-  const host = process.env['SMTP_HOST'];
-  const port = Number(process.env['SMTP_PORT'] || 587);
-  const user = process.env['SMTP_USER'];
-  const pass = process.env['SMTP_PASS'];
-  const from = process.env['SMTP_FROM'] || user || 'noreply@ideabridge.local';
-
-  if (!host || !user || !pass || !recipientEmail) {
+  if (!recipientEmail) {
     return { status: 'Saved (In-App Notification Active)' };
   }
 
-  try {
-    const transporter = createMailTransporter(host, port, user, pass);
+  const result = await deliverEmail({
+    to: recipientEmail,
+    replyTo: payload.email,
+    subject: `[IDEA BRIDGE] New Call Booking ${payload.bookingCode} — ${payload.fullName}`,
+    text: [
+      `New Discovery Call Booking: ${payload.bookingCode}`,
+      `Name: ${payload.fullName}`,
+      `Email: ${payload.email}`,
+      `Phone: ${payload.phone} | WhatsApp: ${payload.whatsappNumber || payload.phone}`,
+      `Topic: ${payload.callTopic}`,
+      `Meeting Mode: ${payload.meetingMode}`,
+      `Preferred Date: ${payload.preferredDate}`,
+      `Preferred Time Slot: ${payload.preferredTimeSlot}`,
+      ``,
+      `Notes:`,
+      payload.notes || 'None',
+    ].join('\n'),
+  });
 
-    await transporter.sendMail({
-      from,
-      to: recipientEmail,
-      replyTo: payload.email,
-      subject: `[IDEA BRIDGE] New Call Booking ${payload.bookingCode} — ${payload.fullName}`,
-      text: [
-        `New Discovery Call Booking: ${payload.bookingCode}`,
-        `Name: ${payload.fullName}`,
-        `Email: ${payload.email}`,
-        `Phone: ${payload.phone} | WhatsApp: ${payload.whatsappNumber || payload.phone}`,
-        `Topic: ${payload.callTopic}`,
-        `Meeting Mode: ${payload.meetingMode}`,
-        `Preferred Date: ${payload.preferredDate}`,
-        `Preferred Time Slot: ${payload.preferredTimeSlot}`,
-        ``,
-        `Notes:`,
-        payload.notes || 'None',
-      ].join('\n'),
-    });
-    return { status: 'Sent' };
-  } catch (error) {
-    console.error('Call booking admin email failed:', error);
-    return { status: 'Delivery Failed (Saved in DB)' };
+  if (result.ok) return { status: 'Sent' };
+  if (!result.configured) return { status: 'Saved (In-App Notification Active)' };
+  return { status: 'Delivery Failed (Saved in DB)' };
+}
+
+export async function sendAdminContactEmail(
+  recipientEmail: string,
+  payload: {
+    name: string;
+    email: string;
+    subject: string;
+    message: string;
+  },
+): Promise<{ status: string }> {
+  if (!recipientEmail) {
+    return { status: 'Saved (In-App Notification Active)' };
   }
+
+  const result = await deliverEmail({
+    to: recipientEmail,
+    replyTo: payload.email,
+    subject: `[IDEA BRIDGE] New Contact Message — ${payload.subject}`,
+    text: [
+      `New Contact Message via IDEA BRIDGE`,
+      ``,
+      `Name: ${payload.name}`,
+      `Email: ${payload.email}`,
+      `Subject: ${payload.subject}`,
+      ``,
+      `Message:`,
+      payload.message,
+    ].join('\n'),
+  });
+
+  if (result.ok) return { status: 'Sent' };
+  if (!result.configured) return { status: 'Saved (In-App Notification Active)' };
+  return { status: 'Delivery Failed (Saved in DB)' };
 }
