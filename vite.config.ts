@@ -24,10 +24,22 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/public/assets/aistudio/IdeaBridge_Logo_Formation_Animation__1__2230d358.gif',
+              src: '/icons/icon-192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any'
+            },
+            {
+              src: '/icons/icon-512.png',
               sizes: '512x512',
-              type: 'image/gif',
-              purpose: 'any maskable'
+              type: 'image/png',
+              purpose: 'any'
+            },
+            {
+              src: '/icons/icon-maskable-512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable'
             }
           ]
         },
