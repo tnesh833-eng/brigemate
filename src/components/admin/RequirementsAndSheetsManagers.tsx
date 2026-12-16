@@ -16,6 +16,7 @@ import {
 import {
   authFetch,
   connectGoogleSheets,
+  getAuthErrorMessage,
   getGoogleAccessToken,
 } from '../../lib/firebase';
 import { sanitizeLocalOrHttpUrl } from '../../lib/validation';
@@ -586,7 +587,7 @@ export const GoogleSheetsSyncPanel: React.FC<{
     } catch (err) {
       setFeedback({
         ok: false,
-        text: err instanceof Error ? err.message : 'Google Sheets authorization failed.',
+        text: getAuthErrorMessage(err, 'Google Sheets authorization failed.'),
       });
     } finally {
       setBusy(false);

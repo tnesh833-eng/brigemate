@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { adminAuth, type DecodedIdToken } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { profiles } from '../db/schema.ts';
 

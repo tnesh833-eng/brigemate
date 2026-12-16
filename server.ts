@@ -4668,6 +4668,47 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 // ==========================================
 // VITE / STATIC SPA SERVING
 // ==========================================
+function resolveDistDir(): string | null {
+  const candidates = [
+    path.resolve(__dirname, 'dist'),
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(__dirname, '..', 'dist'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) return candidate;
+  }
+  return null;
+}
+
+function mountSpaStatic() {
+  const distPath = resolveDistDir();
+  if (!distPath) {
+    console.error(
+      `SPA build output (dist/index.html) not found. Checked: ${path.resolve(__dirname, 'dist')}, ${path.resolve(process.cwd(), 'dist')}`,
+    );
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/uploads')) return next();
+      res.status(500).type('text/plain').send('Frontend build output is missing on the server.');
+    });
+    return;
+  }
+  app.use(express.static(distPath));
+  app.use((req, res, next) => {
+    if (
+      req.path.startsWith('/api') ||
+      req.path.startsWith('/uploads') ||
+      req.path.startsWith('/auth/')
+    ) {
+      return next();
+    }
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+  // Unknown API/upload/auth routes return JSON 404 instead of the SPA shell
+  app.use((req, res) => {
+    res.status(404).json({ error: `Not found: ${req.method} ${req.path}` });
+  });
+}
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const port = Number(process.env.PORT) || 3000;
@@ -4694,11 +4735,7 @@ async function startServer() {
       }
     });
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.use((_req, res) => {
-      res.sendFile(path.resolve(distPath, 'index.html'));
-    });
+    mountSpaStatic();
   }
 
   app.listen(port, '0.0.0.0', () => {
@@ -4707,11 +4744,7 @@ async function startServer() {
 }
 
 if (process.env.VERCEL) {
-  const distPath = path.resolve(__dirname, 'dist');
-  app.use(express.static(distPath));
-  app.use((_req, res) => {
-    res.sendFile(path.resolve(distPath, 'index.html'));
-  });
+  mountSpaStatic();
 } else {
   startServer().catch((err) => {
     console.error('Fatal server startup error:', err);

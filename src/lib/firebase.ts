@@ -27,6 +27,48 @@ onAuthStateChanged(auth, (user) => {
   }
 });
 
+const AUTH_ERROR_HINTS: Record<string, string> = {
+  'auth/popup-blocked':
+    'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.',
+  'auth/popup-closed-by-user':
+    'The Google sign-in window was closed before finishing. Please try again.',
+  'auth/cancelled-popup-request':
+    'A sign-in request is already in progress. Please wait a moment and try again.',
+  'auth/network-request-failed':
+    'Network error while contacting Google. Check your connection and try again.',
+  'auth/operation-not-allowed':
+    'Google sign-in is not enabled for this Firebase project. Enable it in Firebase Console → Authentication → Sign-in method.',
+  'auth/internal-error': 'Firebase returned an internal error. Please try again.',
+};
+
+export function getAuthErrorMessage(
+  error: unknown,
+  fallback = 'Sign-in cancelled or failed.',
+): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const message = error instanceof Error ? error.message : '';
+  const isUnauthorizedDomain =
+    code === 'auth/unauthorized-domain' || message.includes('auth/unauthorized-domain');
+
+  if (isUnauthorizedDomain) {
+    const host =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'this domain';
+    return `Sign-in is blocked because "${host}" is not an authorized Firebase domain. Add it in Firebase Console → Authentication → Settings → Authorized domains, then reload this page.`;
+  }
+
+  if (code && AUTH_ERROR_HINTS[code]) return AUTH_ERROR_HINTS[code];
+
+  for (const [key, hint] of Object.entries(AUTH_ERROR_HINTS)) {
+    if (message.includes(key)) return hint;
+  }
+  return message || fallback;
+}
+
 export const signInWithGoogle = async () => {
   const result = await signInWithPopup(auth, googleAuthProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);

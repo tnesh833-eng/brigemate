@@ -25,6 +25,7 @@ import {
 import {
   auth,
   authFetch,
+  getAuthErrorMessage,
   getGoogleAccessToken,
   logOut,
   signInWithGoogle,
@@ -335,7 +336,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 try {
                   await signInWithGoogle();
                 } catch (err) {
-                  setAuthError(err instanceof Error ? err.message : 'Sign-in cancelled or failed.');
+                  setAuthError(getAuthErrorMessage(err));
                 }
               }}
             />
