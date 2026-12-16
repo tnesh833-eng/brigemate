@@ -1869,7 +1869,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    await sendAdminShowcaseEmail(adminEmail, {
+    void sendAdminShowcaseEmail(adminEmail, {
       submissionCode,
       title: inserted[0].title,
       category: inserted[0].category,
@@ -1877,7 +1877,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       institutionName: inserted[0].institutionName,
       collegeName: inserted[0].collegeName,
       contactEmail: inserted[0].contactEmail,
-    });
+    }).catch((err) => console.error('Showcase admin email failed:', err));
 
     res.status(201).json({
       id: inserted[0].id,
@@ -2522,7 +2522,7 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    await sendAdminRequirementEmail(adminEmail, {
+    void sendAdminRequirementEmail(adminEmail, {
       requirementCode,
       fullName,
       email,
@@ -2534,7 +2534,7 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
       projectDescription,
       budget,
       expectedDeliveryDate,
-    });
+    }).catch((err) => console.error('Requirement email dispatch failed:', err));
 
     res.status(201).json({
       id: inserted[0].id,
@@ -3306,7 +3306,7 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       String(settings.site.adminNotificationEmail || '').trim() ||
       process.env['ADMIN_EMAIL'] ||
       'db7059858@gmail.com';
-    await sendAdminCallBookingEmail(adminEmail, {
+    void sendAdminCallBookingEmail(adminEmail, {
       bookingCode,
       fullName,
       email,
@@ -3317,7 +3317,7 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       preferredDate,
       preferredTimeSlot,
       notes,
-    });
+    }).catch((err) => console.error('Call booking email failed:', err));
 
     res.status(201).json({
       id: inserted[0].id,

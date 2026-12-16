@@ -1,5 +1,17 @@
 import nodemailer from 'nodemailer';
 
+function createMailTransporter(host: string, port: number, user: string, pass: string) {
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+  });
+}
+
 export interface InquiryEmailPayload {
   inquiryCode: string;
   name: string;
@@ -48,12 +60,7 @@ export async function sendAdminInquiryEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
+    const transporter = createMailTransporter(host, port, user, pass);
 
     const priceLabel =
       payload.calculatedPriceInr === 0 || payload.pricingTier === 'FREE_FIRST_ORDER'
@@ -147,12 +154,7 @@ export async function sendShowcaseProjectInquiryEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
+    const transporter = createMailTransporter(host, port, user, pass);
 
     const textBody = [
       `New Project Showcase Inquiry via IDEA BRIDGE`,
@@ -217,12 +219,7 @@ export async function sendAdminRequirementEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
+    const transporter = createMailTransporter(host, port, user, pass);
 
     await transporter.sendMail({
       from,
@@ -272,12 +269,7 @@ export async function sendAdminShowcaseEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
+    const transporter = createMailTransporter(host, port, user, pass);
 
     await transporter.sendMail({
       from,
@@ -324,12 +316,7 @@ export async function sendAdminCallBookingEmail(
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
+    const transporter = createMailTransporter(host, port, user, pass);
 
     await transporter.sendMail({
       from,
