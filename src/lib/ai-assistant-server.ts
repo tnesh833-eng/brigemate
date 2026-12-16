@@ -84,30 +84,62 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<{
         openAiMessages.push({ role: m.role, content: m.content });
       }
 
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openAiKey}`,
-        },
-        body: JSON.stringify({
+      const callOpenAi = async (params: {
+        includeTemperature: boolean;
+        tokenParam: 'max_completion_tokens' | 'max_tokens';
+      }) => {
+        const body: Record<string, unknown> = {
           model: openAiModel,
           messages: openAiMessages,
-          temperature: options.temperature ?? 0.7,
-          max_tokens: options.maxTokens ?? 2000,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const content = data.choices?.[0]?.message?.content;
-        if (content) {
-          return { text: content, provider: 'openai', model: openAiModel };
+          [params.tokenParam]: options.maxTokens ?? 4096,
+        };
+        if (params.includeTemperature) {
+          body.temperature = options.temperature ?? 0.7;
         }
-      } else {
-        const errText = await res.text();
-        console.warn('OpenAI API responded with error, falling back to Gemini:', errText);
+        return fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify(body),
+        });
+      };
+
+      const extractOpenAiText = async (response: Response): Promise<string | null> => {
+        if (!response.ok) return null;
+        try {
+          const data = await response.json();
+          const content = data.choices?.[0]?.message?.content;
+          return typeof content === 'string' && content.trim() ? content : null;
+        } catch {
+          return null;
+        }
+      };
+
+      let res = await callOpenAi({ includeTemperature: true, tokenParam: 'max_completion_tokens' });
+      let content = await extractOpenAiText(res);
+      if (content) {
+        return { text: content, provider: 'openai', model: openAiModel };
       }
+
+      if (res.status === 400) {
+        const errText = await res.clone().text();
+        const includeTemperature = !errText.includes('temperature');
+        const tokenParam: 'max_completion_tokens' | 'max_tokens' = errText.includes('max_completion_tokens')
+          ? 'max_tokens'
+          : 'max_completion_tokens';
+        if (!includeTemperature || tokenParam === 'max_tokens') {
+          res = await callOpenAi({ includeTemperature, tokenParam });
+          content = await extractOpenAiText(res);
+          if (content) {
+            return { text: content, provider: 'openai', model: openAiModel };
+          }
+        }
+      }
+
+      const errText = res.ok ? '' : await res.text();
+      console.warn('OpenAI API responded with error, falling back to Gemini:', errText);
     } catch (openAiError) {
       console.warn('OpenAI request failed, falling back to Gemini:', openAiError);
     }
@@ -132,6 +164,7 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<{
           config: {
             systemInstruction,
             temperature: options.temperature ?? 0.7,
+            maxOutputTokens: options.maxTokens ?? 4096,
           },
         });
         if (response.text) {
@@ -155,6 +188,82 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<{
   };
 }
 
+function parseArxivXml(xml: string): AcademicPaper[] {
+  const papers: AcademicPaper[] = [];
+
+  // Parse <entry> blocks from XML feed
+  const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = entryRegex.exec(xml)) !== null) {
+    const entryXml = match[1];
+
+    // Extract ID
+    const idMatch = /<id>([^<]+)<\/id>/i.exec(entryXml);
+    const rawId = idMatch ? idMatch[1].trim() : '';
+
+    // Extract Title
+    const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(entryXml);
+    const title = titleMatch
+      ? titleMatch[1].replace(/\s+/g, ' ').trim()
+      : 'Untitled Research Paper';
+
+    // Extract Summary
+    const summaryMatch = /<summary>([\s\S]*?)<\/summary>/i.exec(entryXml);
+    const abstract = summaryMatch
+      ? summaryMatch[1].replace(/\s+/g, ' ').trim()
+      : 'No abstract available.';
+
+    // Extract Published Year
+    const pubMatch = /<published>([^<]+)<\/published>/i.exec(entryXml);
+    const year = pubMatch ? pubMatch[1].slice(0, 4) : new Date().getFullYear().toString();
+
+    // Extract Authors
+    const authors: string[] = [];
+    const authorRegex = /<author>\s*<name>([^<]+)<\/name>/gi;
+    let aMatch: RegExpExecArray | null;
+    while ((aMatch = authorRegex.exec(entryXml)) !== null) {
+      authors.push(aMatch[1].trim());
+    }
+
+    // Extract Category
+    const catMatch = /<arxiv:primary_category[^>]*term="([^"]+)"/i.exec(entryXml) ||
+      /<category[^>]*term="([^"]+)"/i.exec(entryXml);
+    const journalOrCategory = catMatch ? `arXiv [${catMatch[1]}]` : 'arXiv Academic Archive';
+
+    // Extract DOI if available
+    const doiMatch = /<arxiv:doi>([^<]+)<\/arxiv:doi>/i.exec(entryXml);
+    const doi = doiMatch ? doiMatch[1].trim() : undefined;
+
+    // Extract PDF and Source Links
+    let pdfUrl: string | undefined;
+    const pdfMatch = /<link[^>]*title="pdf"[^>]*href="([^"]+)"/i.exec(entryXml) ||
+      /<link[^>]*href="([^"]+)"[^>]*title="pdf"/i.exec(entryXml);
+    if (pdfMatch) {
+      pdfUrl = pdfMatch[1];
+    } else if (rawId.includes('arxiv.org/abs/')) {
+      pdfUrl = rawId.replace('/abs/', '/pdf/') + '.pdf';
+    }
+
+    const sourceLink = rawId || (pdfUrl ? pdfUrl.replace('/pdf/', '/abs/').replace('.pdf', '') : 'https://arxiv.org');
+
+    papers.push({
+      id: rawId || `paper-${papers.length + 1}`,
+      title,
+      authors: authors.length > 0 ? authors : ['Academic Contributor'],
+      year,
+      abstract,
+      journalOrCategory,
+      doi,
+      sourceLink,
+      pdfUrl,
+      isVerifiedAcademic: true,
+    });
+  }
+
+  return papers;
+}
+
 /**
  * Searches real, verified academic research papers from arXiv API.
  * Never invents citations or DOIs.
@@ -169,6 +278,7 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
       headers: {
         'User-Agent': 'IdeaBridgeAcademicSearch/1.0 (mailto:db7059858@gmail.com)',
       },
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) {
@@ -176,81 +286,58 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
     }
 
     const xml = await res.text();
-    const papers: AcademicPaper[] = [];
-
-    // Parse <entry> blocks from XML feed
-    const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
-    let match: RegExpExecArray | null;
-
-    while ((match = entryRegex.exec(xml)) !== null) {
-      const entryXml = match[1];
-
-      // Extract ID
-      const idMatch = /<id>([^<]+)<\/id>/i.exec(entryXml);
-      const rawId = idMatch ? idMatch[1].trim() : '';
-
-      // Extract Title
-      const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(entryXml);
-      const title = titleMatch
-        ? titleMatch[1].replace(/\s+/g, ' ').trim()
-        : 'Untitled Research Paper';
-
-      // Extract Summary
-      const summaryMatch = /<summary>([\s\S]*?)<\/summary>/i.exec(entryXml);
-      const abstract = summaryMatch
-        ? summaryMatch[1].replace(/\s+/g, ' ').trim()
-        : 'No abstract available.';
-
-      // Extract Published Year
-      const pubMatch = /<published>([^<]+)<\/published>/i.exec(entryXml);
-      const year = pubMatch ? pubMatch[1].slice(0, 4) : new Date().getFullYear().toString();
-
-      // Extract Authors
-      const authors: string[] = [];
-      const authorRegex = /<author>\s*<name>([^<]+)<\/name>/gi;
-      let aMatch: RegExpExecArray | null;
-      while ((aMatch = authorRegex.exec(entryXml)) !== null) {
-        authors.push(aMatch[1].trim());
-      }
-
-      // Extract Category
-      const catMatch = /<arxiv:primary_category[^>]*term="([^"]+)"/i.exec(entryXml) ||
-        /<category[^>]*term="([^"]+)"/i.exec(entryXml);
-      const journalOrCategory = catMatch ? `arXiv [${catMatch[1]}]` : 'arXiv Academic Archive';
-
-      // Extract DOI if available
-      const doiMatch = /<arxiv:doi>([^<]+)<\/arxiv:doi>/i.exec(entryXml);
-      const doi = doiMatch ? doiMatch[1].trim() : undefined;
-
-      // Extract PDF and Source Links
-      let pdfUrl: string | undefined;
-      const pdfMatch = /<link[^>]*title="pdf"[^>]*href="([^"]+)"/i.exec(entryXml) ||
-        /<link[^>]*href="([^"]+)"[^>]*title="pdf"/i.exec(entryXml);
-      if (pdfMatch) {
-        pdfUrl = pdfMatch[1];
-      } else if (rawId.includes('arxiv.org/abs/')) {
-        pdfUrl = rawId.replace('/abs/', '/pdf/') + '.pdf';
-      }
-
-      const sourceLink = rawId || (pdfUrl ? pdfUrl.replace('/pdf/', '/abs/').replace('.pdf', '') : 'https://arxiv.org');
-
-      papers.push({
-        id: rawId || `paper-${papers.length + 1}`,
-        title,
-        authors: authors.length > 0 ? authors : ['Academic Contributor'],
-        year,
-        abstract,
-        journalOrCategory,
-        doi,
-        sourceLink,
-        pdfUrl,
-        isVerifiedAcademic: true,
-      });
-    }
-
-    return papers;
+    return parseArxivXml(xml);
   } catch (error) {
     console.error('Academic paper search error:', error);
     return [];
   }
+}
+
+// Small in-memory cache for the "latest papers" feed (shared per serverless instance)
+let latestPapersCache: { fetchedAt: number; papers: AcademicPaper[] } | null = null;
+const LATEST_PAPERS_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Fetches the newest academic papers from arXiv across AI / ML / CS categories,
+ * sorted by submission date (newest first). Cached briefly to respect arXiv rate limits.
+ */
+export async function getLatestAcademicPapers(maxResults = 12): Promise<AcademicPaper[]> {
+  const now = Date.now();
+  if (latestPapersCache && now - latestPapersCache.fetchedAt < LATEST_PAPERS_TTL_MS) {
+    return latestPapersCache.papers.slice(0, maxResults);
+  }
+
+  const cats = ['cs.AI', 'cs.LG', 'cs.CL', 'cs.CV', 'cs.SE'];
+  const searchQuery = cats.map((c) => `cat:${c}`).join('+OR+');
+  const url = `https://export.arxiv.org/api/query?search_query=${searchQuery}&start=0&max_results=${Math.max(maxResults, 12)}&sortBy=submittedDate&sortOrder=descending`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent': 'IdeaBridgeAcademicSearch/1.0 (mailto:db7059858@gmail.com)',
+        },
+        signal: AbortSignal.timeout(9000),
+      });
+
+      if (!res.ok) {
+        throw new Error(`arXiv API responded with status ${res.status}`);
+      }
+
+      const xml = await res.text();
+      const papers = parseArxivXml(xml);
+      if (papers.length > 0) {
+        latestPapersCache = { fetchedAt: now, papers };
+        return papers.slice(0, maxResults);
+      }
+    } catch (error) {
+      console.error(`Latest academic paper fetch error (attempt ${attempt + 1}):`, error);
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+    }
+  }
+
+  if (latestPapersCache) return latestPapersCache.papers.slice(0, maxResults);
+  return [];
 }

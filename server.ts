@@ -72,7 +72,12 @@ import {
   renderOAuthCallbackHtml,
 } from './src/lib/oauthHelpers.ts';
 import { getGeminiClient } from './src/lib/gemini-server.ts';
-import { callAiCompletion, searchAcademicPapers } from './src/lib/ai-assistant-server.ts';
+import {
+  callAiCompletion,
+  getLatestAcademicPapers,
+  searchAcademicPapers,
+  type AcademicPaper,
+} from './src/lib/ai-assistant-server.ts';
 import {
   FOUNDER_EMAIL,
   hasHttpEmailProvider,
@@ -2493,8 +2498,7 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
     );
     if (duplicate) {
       res.status(409).json({
-        error: `Duplicate submission prevented: "${projectName}" was already submitted under Requirement ID ${duplicate.requirementCode}.`,
-        existingRequirementCode: duplicate.requirementCode,
+        error: `Duplicate submission prevented: "${projectName}" was already submitted by ${duplicate.fullName || fullName}.`,
       });
       return;
     }
@@ -2558,11 +2562,11 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
 
     res.status(201).json({
       id: inserted[0].id,
-      requirementCode,
+      customerName: fullName,
       createdAt: inserted[0].createdAt,
       status: inserted[0].status,
       sheetsSyncStatus: 'Pending',
-      message: 'Your project requirement has been saved and queued for Idea Bridge review.',
+      message: 'Your project requirement has been saved and queued for ideabridge-mate review.',
     });
   } catch (error) {
     console.error('Project requirement submission failed:', error);
@@ -2603,23 +2607,25 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
         ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (தமிழ்) with English technical terms preserved where helpful.'
         : 'Answer in clear, professional English. Support Tamil when the user asks or uses Tamil words.';
 
-    const systemPrompt = `You are ${assistantName} – Your Intelligent Project & Research Assistant for IDEA BRIDGE (founded by Tharunesh Sakthikumar).
+    const systemPrompt = `You are ${assistantName} – an advanced all-in-one AI assistant (like a mini ChatGPT Astra) for ideabridge-mate (founded by Tharunesh Sakthikumar), combining deep research, coding, voice automation, and project mentorship.
 ${langInstruction}
 Tone: ${settings.aiAgentSettings.guidanceTone || 'Empathetic & Technical Mentor'}
 Custom instructions: ${settings.aiAgentSettings.customInstructions || 'Provide structured, practical guidance.'}
 
+You can help with ANY reasonable topic across domains — engineering, science, mathematics, business, writing, design, study help, brainstorming, current concepts, and automation strategy. Never refuse a valid question with "I can't"; instead give the most helpful, thorough and structured answer you can, and be honest about uncertainty.
 Capabilities:
-1. Real-time Conversational Assistance: Explain programming concepts, web development, cloud computing, and student project architectures.
-2. Code Generation & Debugging: Produce clean, formatted code blocks (HTML, CSS, JavaScript, React, Node.js, Python, Java, SQL). Always explain how the code works and include copyable code snippets with language headers.
-3. Academic & Student Project Mentorship: Help students understand problem statements, literature reviews, project roadmaps, and testing strategies.
-4. Task Automation: Break large projects into practical actionable steps.
-5. IDEA BRIDGE Platform Guidance:
+1. Deep Real-Time Assistance: Explain complex topics step by step, compare options, and give examples.
+2. Code Generation & Debugging: Produce complete, clean, formatted code blocks (HTML, CSS, JavaScript, TypeScript, React, Node.js, Python, Java, SQL) with short explanations and copyable snippets.
+3. Deep Research & Academic Guidance: Explain research papers honestly (never invent citations, DOIs or authors), literature reviews, methodology, project roadmaps and testing strategies.
+4. Task Automation & Voice Commands: Users can control BridgeMate by voice. Supported voice commands include "Add task ...", "Complete task ...", "Plan sprint for ...", "Deep research on ...", "Find papers on ...", "Enable notifications", and "Export tasks to calendar". When the user asks for task automation or voice control, explain these clearly.
+5. Device / System Automation: ideabridge-mate is a PWA that works with user permission on mobile and laptop (microphone, notifications, calendar file export, share sheet, offline install). It cannot silently access other apps or the OS without permission — say so honestly and suggest the permission-based controls in the Task Automation tab.
+6. ideabridge-mate Platform Guidance:
    - 6 Core Digital Services: Website Development, Portfolio Development, PPT Presentation Creation (8–16 slides), Document Creation, Custom Web Apps, and Build My Website.
    - First eligible customer order is completely FREE (₹0). Second and subsequent orders are paid.
    - Public Project Showcase with mandatory LinkedIn authentication and creator IP ownership.
    - Book a Call consultation scheduling.
 
-Formatting: Use clean Markdown headers (###), bullet points, and code blocks with markdown syntax like \`\`\`javascript or \`\`\`python.`;
+Formatting: Use clean Markdown headers (###), bullet points, tables when useful, and code blocks with markdown syntax like \`\`\`javascript or \`\`\`python. Be thorough but not repetitive.`;
 
     const messages = history
       .map((m: { role?: string; text?: string; content?: string }) => ({
@@ -2634,6 +2640,7 @@ Formatting: Use clean Markdown headers (###), bullet points, and code blocks wit
       systemPrompt,
       messages,
       temperature: mode === 'code' ? 0.2 : 0.7,
+      maxTokens: 4096,
     });
 
     res.json({
@@ -2646,6 +2653,148 @@ Formatting: Use clean Markdown headers (###), bullet points, and code blocks wit
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Unable to reach BridgeMate AI service.',
     });
+  }
+});
+
+// ==========================================
+// REAL-TIME DAILY RESEARCH FEED (arXiv)
+// ==========================================
+const DAILY_RESEARCH_KEY = 'daily_research_feed';
+const DAILY_RESEARCH_MAX_AGE_MS = 20 * 60 * 60 * 1000; // refresh at least once per day
+
+let dailyResearchInFlight: Promise<{
+  papers: AcademicPaper[];
+  updatedAt: string;
+  source: string;
+}> | null = null;
+
+async function readStoredDailyResearch(): Promise<{
+  papers: AcademicPaper[];
+  updatedAt: string;
+  source: string;
+} | null> {
+  try {
+    const rows = await db
+      .select({ value: siteSettings.value })
+      .from(siteSettings)
+      .where(eq(siteSettings.key, DAILY_RESEARCH_KEY))
+      .limit(1);
+    const val = rows[0]?.value as
+      | { papers?: unknown; updatedAt?: unknown; source?: unknown }
+      | undefined;
+    if (!val || !Array.isArray(val.papers) || typeof val.updatedAt !== 'string') return null;
+    return {
+      papers: val.papers as AcademicPaper[],
+      updatedAt: val.updatedAt,
+      source: typeof val.source === 'string' ? val.source : 'arXiv Academic Archive',
+    };
+  } catch (error) {
+    console.warn('Daily research feed read warning:', error);
+    return null;
+  }
+}
+
+async function refreshDailyResearch(maxResults = 15): Promise<{
+  papers: AcademicPaper[];
+  updatedAt: string;
+  source: string;
+}> {
+  if (dailyResearchInFlight) return dailyResearchInFlight;
+
+  dailyResearchInFlight = (async () => {
+    const papers = await getLatestAcademicPapers(maxResults);
+    const updatedAt = new Date().toISOString();
+    const source = 'arXiv Academic Archive';
+    if (papers.length > 0) {
+      try {
+        await db
+          .insert(siteSettings)
+          .values({
+            key: DAILY_RESEARCH_KEY,
+            value: { papers, updatedAt, source, autoUpdate: 'daily' },
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: siteSettings.key,
+            set: {
+              value: { papers, updatedAt, source, autoUpdate: 'daily' },
+              updatedAt: new Date(),
+            },
+          });
+      } catch (error) {
+        console.warn('Daily research feed store warning:', error);
+      }
+      return { papers, updatedAt, source };
+    }
+
+    const stored = await readStoredDailyResearch();
+    if (stored && stored.papers.length > 0) return stored;
+    return { papers: [], updatedAt, source };
+  })();
+
+  try {
+    return await dailyResearchInFlight;
+  } finally {
+    dailyResearchInFlight = null;
+  }
+}
+
+async function getDailyResearchFeed(forceRefresh = false, maxResults = 12): Promise<{
+  papers: AcademicPaper[];
+  updatedAt: string;
+  source: string;
+  cached: boolean;
+}> {
+  const stored = await readStoredDailyResearch();
+  if (stored && !forceRefresh && stored.papers.length > 0) {
+    const age = Date.now() - Date.parse(stored.updatedAt);
+    if (Number.isFinite(age) && age >= 0 && age < DAILY_RESEARCH_MAX_AGE_MS) {
+      return { ...stored, papers: stored.papers.slice(0, maxResults), cached: true };
+    }
+  }
+
+  const fresh = await refreshDailyResearch(Math.max(maxResults, 15));
+  return {
+    ...fresh,
+    papers: fresh.papers.slice(0, maxResults),
+    cached: false,
+  };
+}
+
+// Latest real-time academic papers feed (auto-refreshed daily, cached in DB)
+app.get('/api/ai/papers/latest', async (req: Request, res: Response) => {
+  try {
+    const forceRefresh = req.query['refresh'] === '1' || req.query['refresh'] === 'true';
+    const limitRaw = Number(req.query['limit'] ?? 12);
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 30) : 12;
+    const feed = await getDailyResearchFeed(forceRefresh, limit);
+    res.json({
+      papers: feed.papers,
+      count: feed.papers.length,
+      updatedAt: feed.updatedAt,
+      source: feed.source,
+      cached: feed.cached,
+      autoUpdate: 'daily',
+    });
+  } catch (error) {
+    console.error('Latest papers endpoint error:', error);
+    res.status(500).json({ error: 'Unable to load latest research papers at this time.' });
+  }
+});
+
+// Daily cron warm-up endpoint (Vercel Cron / external scheduler)
+app.all('/api/cron/daily-research', async (_req: Request, res: Response) => {
+  try {
+    const feed = await refreshDailyResearch(15);
+    res.json({
+      ok: true,
+      count: feed.papers.length,
+      updatedAt: feed.updatedAt,
+      source: feed.source,
+    });
+  } catch (error) {
+    console.error('Daily research cron error:', error);
+    res.status(500).json({ ok: false, error: 'Daily research refresh failed.' });
   }
 });
 
@@ -2671,8 +2820,14 @@ app.get('/api/ai/papers', async (req: Request, res: Response) => {
   }
 });
 
-// Project Research Assistant Endpoint
+// Project Research Assistant Endpoint (with live verified papers)
 app.post('/api/ai/research', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`research:${ip}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before starting another deep research report.' });
+    return;
+  }
+
   const idea = String(req.body?.idea ?? '').trim();
   const techStack = String(req.body?.techStack ?? '').trim();
   const language = String(req.body?.language ?? 'en').toLowerCase();
@@ -2682,30 +2837,56 @@ app.post('/api/ai/research', async (req: Request, res: Response) => {
   }
 
   try {
-    const prompt = `Perform a comprehensive engineering and academic research analysis for the following project idea:
+    const stopWords = new Set([
+      'the', 'and', 'for', 'with', 'using', 'build', 'create', 'make', 'project', 'system',
+      'app', 'application', 'website', 'based', 'from', 'that', 'this', 'into', 'about', 'idea',
+    ]);
+    const keywords = idea
+      .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()))
+      .slice(0, 6)
+      .join(' ');
+    const paperPromise = searchAcademicPapers(keywords || idea.slice(0, 120), 5).catch(() => [] as AcademicPaper[]);
+
+    const papers = await paperPromise;
+    const paperContext = papers
+      .map(
+        (p, i) =>
+          `[${i + 1}] ${p.title} (${p.year}) — ${p.authors.slice(0, 3).join(', ')} — ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
+      )
+      .join('\n');
+
+    const prompt = `Perform a deep, rigorous engineering and academic research analysis for the following project idea:
 Project Idea: ${idea}
 Tech Stack / Scope: ${techStack || 'Recommended modern web stack'}
 
-Provide a structured, rigorous report containing:
+Verify real-time academic papers (arXiv) found for this topic:
+${paperContext || 'No directly matching arXiv papers were found; do not invent any papers or citations.'}
+
+Provide a structured, comprehensive report containing:
 1. PROBLEM STATEMENT: What specific challenge or bottleneck does this address?
 2. CORE PROJECT OBJECTIVES: 4-5 measurable deliverables.
 3. RECOMMENDED ARCHITECTURE: Frontend, Backend, Database, and API integrations with justification.
 4. EXISTING SOLUTIONS COMPARISON: How current market or academic systems solve this, and the potential innovations/improvements.
 5. STEP-BY-STEP DEVELOPMENT ROADMAP: Phase 1 (Foundation), Phase 2 (Core Logic), Phase 3 (Integration & Security), Phase 4 (Deployment & Testing).
-6. KEY LEARNING & RESEARCH RESOURCES: Specific topics, documentation, and conceptual milestones to master.
+6. DEEP RESEARCH PAPER DIGEST: Summarize how the real papers listed above relate to this project (cite them as [1], [2] ...). If none were provided, explain key research directions honestly without fabricating citations.
+7. KEY LEARNING & RESEARCH RESOURCES: Specific topics, documentation, and conceptual milestones to master.
 
 Format using clean Markdown with clear headings and bullet lists. ${language === 'ta' ? 'Provide the explanation in Tamil with technical terms preserved.' : ''}`;
 
     const completion = await callAiCompletion({
-      systemPrompt: 'You are an expert Project Research Architect. Deliver actionable, structured project research specifications.',
+      systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.',
       messages: [{ role: 'user', content: prompt }],
-      temperature: 0.6,
+      temperature: 0.55,
+      maxTokens: 4096,
     });
 
     res.json({
       idea,
       report: completion.text,
       provider: completion.provider,
+      papers,
     });
   } catch (error) {
     console.error('Project research error:', error);
@@ -2721,39 +2902,72 @@ app.post('/api/ai/tasks/generate', async (req: Request, res: Response) => {
     return;
   }
 
+  const countRaw = Number(req.body?.count ?? req.body?.taskCount ?? 8);
+  const count = Number.isFinite(countRaw) ? Math.min(Math.max(Math.trunc(countRaw), 3), 30) : 8;
+
   try {
-    const prompt = `Break down this project goal into 5 to 8 concrete, actionable engineering tasks for a student or developer:
+    const prompt = `Break down this project goal into exactly ${count} concrete, actionable engineering tasks for a student or developer:
 Goal: ${goal}
 
-Format the output strictly as a valid JSON array of objects with these keys:
+Format the output strictly as a valid JSON array of ${count} objects with these keys:
 - "title": short task title (max 8 words)
 - "description": 1-2 sentence description of what to implement
 - "priority": one of "High", "Medium", "Low"
-- "category": one of "Planning", "Frontend", "Backend", "Database", "Testing", "Deployment"
+- "category": one of "Planning", "Frontend", "Backend", "Database", "Testing", "Deployment", "Research", "Design"
 
 Return ONLY the raw JSON array without markdown code blocks.`;
 
     const completion = await callAiCompletion({
-      systemPrompt: 'You are an engineering sprint planner. Output strictly valid JSON arrays.',
+      systemPrompt: 'You are an expert engineering sprint planner. Output strictly valid JSON arrays. Never wrap JSON in markdown.',
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.4,
+      maxTokens: 4096,
     });
 
-    let tasks = [];
+    let tasks: Array<Record<string, string>> = [];
     try {
-      const cleaned = completion.text.replace(/```json/gi, '').replace(/```/g, '').trim();
-      tasks = JSON.parse(cleaned);
+      let cleaned = completion.text.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const startIdx = cleaned.indexOf('[');
+      const endIdx = cleaned.lastIndexOf(']');
+      if (startIdx >= 0 && endIdx > startIdx) cleaned = cleaned.slice(startIdx, endIdx + 1);
+      const parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) {
+        tasks = parsed
+          .filter((item) => item && typeof item === 'object' && String(item.title ?? '').trim())
+          .slice(0, count)
+          .map((item) => ({
+            title: String(item.title ?? 'Task').trim(),
+            description: String(item.description ?? '').trim() || 'Actionable project step.',
+            priority: ['High', 'Medium', 'Low'].includes(String(item.priority))
+              ? String(item.priority)
+              : 'Medium',
+            category: String(item.category ?? 'General').trim() || 'General',
+          }));
+      }
     } catch {
-      tasks = [
-        { title: 'Project Initialization & Architecture', description: `Setup project repository and configure environment for ${goal}.`, priority: 'High', category: 'Planning' },
-        { title: 'Core UI / Interface Layout', description: 'Build responsive design components and navigational structure.', priority: 'High', category: 'Frontend' },
-        { title: 'API & Backend Integration', description: 'Implement server endpoints, validation, and business logic.', priority: 'Medium', category: 'Backend' },
-        { title: 'Database Schema & Persistence', description: 'Define database tables or collections with integrity constraints.', priority: 'Medium', category: 'Database' },
-        { title: 'Testing & Pre-flight Verification', description: 'Validate input boundaries, cross-browser compatibility, and deployment.', priority: 'Low', category: 'Testing' },
-      ];
+      tasks = [];
     }
 
-    res.json({ tasks });
+    if (tasks.length === 0) {
+      const template = [
+        { title: 'Project Initialization & Architecture', description: `Set up repository, environment, and architecture plan for ${goal}.`, priority: 'High', category: 'Planning' },
+        { title: 'Core UI / Interface Layout', description: 'Build responsive design components and navigation structure.', priority: 'High', category: 'Frontend' },
+        { title: 'API & Backend Integration', description: 'Implement server endpoints, validation, and business logic.', priority: 'Medium', category: 'Backend' },
+        { title: 'Database Schema & Persistence', description: 'Define database tables or collections with integrity constraints.', priority: 'Medium', category: 'Database' },
+        { title: 'Research & Competitive Analysis', description: 'Review verified papers and similar products to refine differentiators.', priority: 'Medium', category: 'Research' },
+        { title: 'Security & Permission Checks', description: 'Validate inputs, auth rules, and user permission handling.', priority: 'Medium', category: 'Testing' },
+        { title: 'Testing & Pre-flight Verification', description: 'Validate input boundaries, cross-browser compatibility, and responsive layout.', priority: 'Low', category: 'Testing' },
+        { title: 'Deployment & Monitoring', description: 'Deploy to production, configure analytics, and verify live endpoints.', priority: 'Low', category: 'Deployment' },
+      ];
+      tasks = Array.from({ length: count }, (_, i) => {
+        const base = template[i % template.length];
+        return i < template.length
+          ? base
+          : { ...base, title: `${base.title} (${Math.floor(i / template.length) + 1})` };
+      });
+    }
+
+    res.json({ tasks, count: tasks.length });
   } catch (error) {
     console.error('Task generation error:', error);
     res.status(500).json({ error: 'Unable to generate task automation plan.' });

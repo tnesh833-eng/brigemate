@@ -34,13 +34,13 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
 };
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
-  brandName: 'IDEA BRIDGE',
-  tagline: 'Connecting people’s ideas with digital solutions.',
-  domainName: 'ideabridge.platform',
+  brandName: 'ideabridge-mate',
+  tagline: "Connecting people's ideas with digital solutions.",
+  domainName: 'ideabridge-mate.vercel.app',
   adminNotificationEmail: 'db7059858@gmail.com',
   officialContactEmail: 'db7059858@gmail.com',
   independentDisclaimer:
-    'IDEA BRIDGE is an independent digital services and developer connection platform. All listed programs, events, and showcases are independently verified before publication.',
+    'ideabridge-mate is an independent digital services and developer connection platform. All listed programs, events, and showcases are independently verified before publication.',
   defaultPaidProjectPriceInr: 900,
   milestoneSplitCount: 3,
   thirdPartyDisclosure:
@@ -49,11 +49,11 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 
 export const DEFAULT_FOUNDER_PUBLIC_PROFILE: FounderProfile = {
   fullName: 'Tharunesh Sakthikumar',
-  designation: 'Founder of IDEA BRIDGE · Web Developer',
-  brand: 'IDEA BRIDGE',
+  designation: 'Founder of ideabridge-mate · Web Developer',
+  brand: 'ideabridge-mate',
   brandStatement:
-    'IDEA BRIDGE is built around a simple belief: every good idea deserves the opportunity to become something meaningful.',
-  bio: 'Founder of IDEA BRIDGE and full-stack web developer focused on building accessible websites, developer portfolios, and digital tools for students and emerging teams.',
+    'ideabridge-mate is built around a simple belief: every good idea deserves the opportunity to become something meaningful.',
+  bio: 'Founder of ideabridge-mate and full-stack web developer focused on building accessible websites, developer portfolios, and digital tools for students and emerging teams.',
   aboutMe:
     'I founded IDEA BRIDGE to bridge the gap between ambitious ideas and practical web execution. Alongside delivering client websites, personal portfolios, presentation decks, and documentation, I build open learning tools like RATHIMA and RANKHOLDER and curate verified opportunities so creators can launch their first project without financial friction.',
   skills: [

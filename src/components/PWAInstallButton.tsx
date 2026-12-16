@@ -114,11 +114,11 @@ export const PWAInstallButton: React.FC = () => {
     ? [
         'Open the browser menu (⋮) in the top-right corner.',
         'Tap "Install app" or "Add to Home screen".',
-        'Confirm with "Install" / "Add" to place IDEA BRIDGE on your home screen.',
+        'Confirm with "Install" / "Add" to place ideabridge-mate on your home screen.',
       ]
     : [
         'Look for the install icon (a monitor with a down arrow) in the browser address bar and click it.',
-        'Or open the browser menu (⋮ / ⋯) and choose "Install IDEA BRIDGE…" or "Apps → Install this site as an app".',
+        'Or open the browser menu (⋮ / ⋯) and choose "Install ideabridge-mate…" or "Apps → Install this site as an app".',
         'In Chrome you can also use "Cast, save, and share → Install page as app".',
       ];
 
@@ -132,7 +132,7 @@ export const PWAInstallButton: React.FC = () => {
             ? 'text-white bg-[#0F766E] hover:bg-[#115E59] shadow-sm'
             : 'text-[#0F766E] border border-[#0F766E]/35 bg-[#EEF3F8] hover:bg-[#DCE3EE]'
         }`}
-        title="Install IDEA BRIDGE Mobile App"
+        title="Install ideabridge-mate App"
       >
         {deferredPrompt ? (
           <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
@@ -160,7 +160,7 @@ export const PWAInstallButton: React.FC = () => {
                   {isIOS ? <Share className="w-4 h-4" /> : <Smartphone className="w-4 h-4" />}
                 </span>
                 <h3 id="pwa-install-title" className="font-display text-lg font-semibold text-[#0F172A]">
-                  Install IDEA BRIDGE
+                  Install ideabridge-mate
                 </h3>
               </div>
               <button
@@ -174,7 +174,7 @@ export const PWAInstallButton: React.FC = () => {
             </div>
 
             <p className="text-sm text-[#475569] leading-relaxed">
-              Install IDEA BRIDGE as an app on your device for quick access, full-screen use, and offline-ready loading.
+              Install ideabridge-mate as an app on your device for quick access, full-screen use, and offline-ready loading.
             </p>
 
             <ol className="space-y-2.5 text-sm text-[#334155] list-decimal list-inside">
