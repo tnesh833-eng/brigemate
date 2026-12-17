@@ -54,23 +54,23 @@ const INITIAL_BOOTSTRAP: BootstrapData = {
 };
 
 const ROUTE_TITLES: Record<string, string> = {
-  '/': 'IDEA BRIDGE – Connect Ideas. Create Possibilities.',
-  '/about': 'About Us – IDEA BRIDGE',
-  '/founder': 'Founder Profile – Tharunesh Sakthikumar | IDEA BRIDGE',
-  '/showcase': 'Project Showcase – IDEA BRIDGE',
-  '/community': 'Community Updates & Feed – IDEA BRIDGE',
-  '/projects/rathima': 'RATHIMA AI Automation – IDEA BRIDGE',
-  '/projects/rankholder': 'RANKHOLDER Career Preparation – IDEA BRIDGE',
-  '/latest-programs': 'Latest Programs – IDEA BRIDGE',
-  '/services': 'Digital Services & Pricing – IDEA BRIDGE',
-  '/portfolio': 'Portfolio – IDEA BRIDGE',
-  '/videos': 'Video Tutorials & Community Demos – IDEA BRIDGE',
-  '/contact': 'Contact – IDEA BRIDGE',
-  '/request-project': 'Build My Website – IDEA BRIDGE',
-  '/project-requirement': 'Submit Project Requirement – IDEA BRIDGE',
-  '/book-a-call': 'Book a Call – IDEA BRIDGE',
-  '/admin': 'Admin Dashboard – IDEA BRIDGE',
-  '/deployment-guide': 'Deployment Guide – IDEA BRIDGE',
+  '/': 'IdeaBridge-Mate – Connect Ideas. Create Possibilities.',
+  '/about': 'About Us – IdeaBridge-Mate',
+  '/founder': 'Founder Profile – Tharunesh Sakthikumar | IdeaBridge-Mate',
+  '/showcase': 'Project Showcase – IdeaBridge-Mate',
+  '/community': 'Community Updates & Feed – IdeaBridge-Mate',
+  '/projects/rathima': 'RATHIMA AI Automation – IdeaBridge-Mate',
+  '/projects/rankholder': 'RANKHOLDER Career Preparation – IdeaBridge-Mate',
+  '/latest-programs': 'Latest Programs – IdeaBridge-Mate',
+  '/services': 'Digital Services & Pricing – IdeaBridge-Mate',
+  '/portfolio': 'Portfolio – IdeaBridge-Mate',
+  '/videos': 'Video Tutorials & Community Demos – IdeaBridge-Mate',
+  '/contact': 'Contact – IdeaBridge-Mate',
+  '/request-project': 'Build My Website – IdeaBridge-Mate',
+  '/project-requirement': 'Submit Project Requirement – IdeaBridge-Mate',
+  '/book-a-call': 'Book a Call – IdeaBridge-Mate',
+  '/admin': 'Admin Dashboard – IdeaBridge-Mate',
+  '/deployment-guide': 'Deployment Guide – IdeaBridge-Mate',
 };
 
 function FloatingRequirementButton({
@@ -135,7 +135,7 @@ export function App() {
 
   useEffect(() => {
     document.title =
-      ROUTE_TITLES[pathname] || 'IDEA BRIDGE – Connect Ideas. Create Possibilities.';
+      ROUTE_TITLES[pathname] || 'IdeaBridge-Mate – Connect Ideas. Create Possibilities.';
     fetch('/api/visit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
