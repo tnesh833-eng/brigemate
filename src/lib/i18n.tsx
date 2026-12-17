@@ -7,7 +7,7 @@ const LANG_STORAGE_KEY = 'ideabridge_lang';
 const TRANSLATIONS = {
   en: {
     brand: {
-      name: 'IDEA BRIDGE',
+      name: 'IdeaBridge-Mate',
       tagline: 'Connecting people’s ideas with digital solutions.',
     },
     nav: {
@@ -32,12 +32,12 @@ const TRANSLATIONS = {
       signInLinkedIn: 'Sign in with LinkedIn',
     },
     welcome: {
-      badge: 'Welcome to IDEA BRIDGE',
+      badge: 'Welcome to IdeaBridge-Mate',
       heading: "Have a Project Idea? Let's Build It Together!",
       description:
-        'Looking for a website, portfolio, presentation, project development, or document creation? Share your requirements with Idea Bridge.',
+        'Looking for a website, portfolio, presentation, project development, or document creation? Share your requirements with IdeaBridge-Mate.',
       ctaPrimary: 'Submit Your Project Requirement',
-      ctaSecondary: 'Explore Idea Bridge',
+      ctaSecondary: 'Explore IdeaBridge-Mate',
       note: 'Open the requirement form anytime from the navigation bar or floating button.',
       closeLabel: 'Close welcome modal',
     },

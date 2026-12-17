@@ -201,6 +201,30 @@ app.post('/api/uploads', (req: Request, res: Response) => {
 
     const kind = String(req.query.kind ?? 'auto').toLowerCase();
     const ext = path.extname(file.originalname || '').toLowerCase();
+
+    // Reject .env files and files containing credentials
+    if (ext === '.env') {
+      fs.unlink(file.path, () => {});
+      res.status(400).json({ error: 'Environment file (.env) is not allowed for upload.' });
+      return;
+    }
+
+    // Check file content for credential patterns
+    const fileContent = String(file.buffer ?? '');
+    const credentialPatterns = [
+      /[Aa][Pp][Ii]?[. ]?[Kk][Ee][Yy].*[:=][^\s]+/g,
+      /[Tt][Oo][KK][Ee][Nn].*[:=][^\s]+/g,
+      /[Ss][Ee][Cc][Rr][Ee][Tt].*[:=][^\s]+/g,
+      /[Dd][Ee][Vv][].*[:=][^\s]+/g,
+    ];
+    for (const pattern of credentialPatterns) {
+      if (pattern.test(fileContent)) {
+        fs.unlink(file.path, () => {});
+        res.status(400).json({ error: 'File contains sensitive credentials and cannot be uploaded.' });
+        return;
+      }
+    }
+
     const maxBytes = ALLOWED_VIDEO_EXT.has(ext)
       ? 60 * 1024 * 1024
       : ALLOWED_DOC_EXT.has(ext)
@@ -559,6 +583,15 @@ async function handleLinkedInCallback(req: Request, res: Response) {
   const clientSecret = (process.env['LINKEDIN_CLIENT_SECRET'] ?? '').trim();
   const redirectUri = getRedirectUri('/auth/callback');
 
+  // Guard: if credentials missing, show helpful error instead of generic server error
+  if (!clientId || !clientSecret) {
+    res
+      .status(400)
+      .type('text/html')
+      .send(renderOAuthCallbackHtml('error', 'linkedin', 'LinkedIn OAuth credentials are not configured. Set LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET in Vercel Environment Variables.'));
+    return;
+  }
+
   try {
     const tokenRes = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
       method: 'POST',
@@ -574,11 +607,20 @@ async function handleLinkedInCallback(req: Request, res: Response) {
 
     if (!tokenRes.ok) {
       const errText = await tokenRes.text();
+      // Specific LinkedIn error messages for common issues
+      let errorMsg = 'LinkedIn verification failed.';
+      if (errText.includes('invalid_grant')) {
+        errorMsg = 'The authorization code is invalid or has expired. Please sign in with LinkedIn again.';
+      } else if (errText.includes('invalid_client')) {
+        errorMsg = 'LinkedIn application configuration is invalid. Contact administrator.';
+      } else if (errText.includes('redirect_uri_mismatch')) {
+        errorMsg = 'Redirect URI mismatch. The callback URL must match your LinkedIn Developer Portal configuration.';
+      }
       console.error('LinkedIn token exchange error:', errText);
       res
         .status(400)
         .type('text/html')
-        .send(renderOAuthCallbackHtml('error', 'linkedin', 'Unable to verify LinkedIn token.'));
+        .send(renderOAuthCallbackHtml('error', 'linkedin', errorMsg));
       return;
     }
 
@@ -669,7 +711,13 @@ async function handleLinkedInCallback(req: Request, res: Response) {
     await createLinkedInSession(res, linkedinSub, accessToken);
     res.status(200).type('text/html').send(renderOAuthCallbackHtml('ok', 'linkedin'));
   } catch (error) {
-    console.error('LinkedIn OAuth callback failed:', error);
+    // Safe diagnostic logging — never log auth codes, tokens, cookies, Client Secret, or DB URL
+    const safeError = {
+      name: error instanceof Error ? error.name : 'Error',
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+    };
+    console.error('LinkedIn OAuth callback failed:', safeError);
     res
       .status(500)
       .type('text/html')
