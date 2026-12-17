@@ -1,4 +1,4 @@
-# 🌉 IDEA BRIDGE
+# 🌉 IdeaBridge-Mate
 
 ### Your Ideas. Our Bridge. Endless Possibilities.
 
