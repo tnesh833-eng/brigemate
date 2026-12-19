@@ -514,7 +514,7 @@ const INTAKE_QUESTIONS: Array<{
 }> = [
   { key: 'name', prompt: 'First, what is your full name?', hint: 'Question 1 of 11 · Full Name', type: 'text', required: true, placeholder: 'e.g. Ananya Krishnan' },
   { key: 'email', prompt: 'What email address should we use for order updates?', hint: 'Question 2 of 11 · Email Address', type: 'email', required: true, placeholder: 'you@example.com' },
-  { key: 'linkedinProfileUrl', prompt: 'Paste your LinkedIn Profile URL (Mandatory for every project order).', hint: 'Question 3 of 11 · LinkedIn Profile URL', type: 'url', required: true, placeholder: 'https://www.linkedin.com/in/your-username' },
+  { key: 'linkedinProfileUrl', prompt: 'Paste your LinkedIn Profile URL (Optional).', hint: 'Question 3 of 11 · LinkedIn Profile URL (Optional)', type: 'url', required: false, placeholder: 'https://www.linkedin.com/in/your-username (optional)' },
   { key: 'phone', prompt: 'Optional: Would you like to share a phone number? (Skip if using LinkedIn only)', hint: 'Question 4 of 11 · Phone Number (Optional)', type: 'text', placeholder: 'Optional — leave blank if preferred' },
   { key: 'educationBackground', prompt: 'What is your education or professional background?', hint: 'Question 5 of 11 · Background', type: 'text', required: true, placeholder: 'e.g. B.Tech Student / Independent Founder / Consultant' },
   { key: 'websiteCategory', prompt: 'Which IDEA BRIDGE service do you want to order?', hint: 'Question 6 of 11 · Service Category', type: 'select', required: true },
@@ -1974,17 +1974,17 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                           : isSpeaking
                           ? 'BridgeMate is Speaking'
                           : voiceActive
-                          ? "Speak Naturally — I'm Listening"
-                          : 'Voice Interaction Engine'}
+                          ? "Speak Naturally � I'm Listening"
+                          : 'BridgeMate Skydive (Voice Agent)'}
                       </h3>
                       <p className="text-xs text-[#475569] leading-relaxed">
                         {listening
-                          ? 'Speak naturally in English or Tamil (தமிழ்). Tap End Conversation anytime.'
+                          ? 'Speak naturally in English or Tamil. Tap End Conversation anytime.'
                           : isSpeaking
                           ? 'Tap Interrupt & Ask to cut in and ask your next question immediately.'
                           : voiceActive
-                          ? 'BridgeMate automatically listens, answers by voice, and continues the conversation.'
-                          : 'Start a hands-free AI voice conversation in English or Tamil (தமிழ்). BridgeMate will listen, understand, reply aloud, and keep listening.'}
+                          ? 'BridgeMate listens, replies by voice, and can help you do tasks step-by-step.'
+                          : 'Skydive mode: speak or type instructions. BridgeMate can guide you step-by-step, generate code/images, do research, and automate in-app tasks (with your permission). On this web app it can�t control other desktop/mobile apps, but it can show you exactly how to do it.'}
                       </p>
                     </div>
 
