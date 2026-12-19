@@ -436,7 +436,7 @@ const TRANSLATIONS = {
       eyebrow: 'Project Order Form',
       title: 'Build My Website',
       subtitle:
-        'LinkedIn verification and a valid LinkedIn Profile URL are required. Phone is optional. First eligible customer order is ₹0.',
+        'LinkedIn verification and LinkedIn Profile URL are optional. Phone is optional. First eligible customer order is ₹0.',
       verifyStepTitle: 'Verify Your Account with LinkedIn',
       verifyCardTitle: 'Customer Identity & LinkedIn Verification',
       verifySubtitle:

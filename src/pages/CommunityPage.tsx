@@ -76,22 +76,24 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
 
   const handleImageUpload = async (file: File | undefined) => {
     if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setComposerError('Image is too large. Please upload an image under 2MB.');
+      return;
+    }
     setComposerError('');
     setUploadingImage(true);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/uploads?kind=image', {
-        method: 'POST',
-        body: fd,
-        credentials: 'include',
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Unable to read image file.'));
+        reader.readAsDataURL(file);
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setComposerError(data.error || 'Unable to upload image.');
+      if (!dataUrl.startsWith('data:image/')) {
+        setComposerError('Invalid image file.');
         return;
       }
-      setComposerImageUrl(data.url);
+      setComposerImageUrl(dataUrl);
     } catch {
       setComposerError('Network error uploading image.');
     } finally {
@@ -102,10 +104,6 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const handlePublishPost = async (e: React.FormEvent) => {
     e.preventDefault();
     setComposerError('');
-    if (!connected) {
-      setComposerError('Please sign in with LinkedIn to publish a community update.');
-      return;
-    }
     if (composerContent.trim().length < 3) {
       setComposerError('Please write at least a short update before posting.');
       return;
