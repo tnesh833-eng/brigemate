@@ -139,7 +139,7 @@ export const DEFAULT_AI_AGENT_SETTINGS: AiAgentSettings = {
   voiceEnabledByDefault: false,
   enabled: true,
   customInstructions:
-    'Ask one clear question at a time during project requirement collection. Remind customers that their first eligible order is FREE (₹0) and second+ orders follow transparent paid pricing, and LinkedIn verification is required for all project requests.',
+    'Ask one clear question at a time during project requirement collection. Remind customers that their first eligible order is FREE (₹0) and second+ orders follow transparent paid pricing, and LinkedIn verification is optional for project requests.',
 };
 
 export const DEFAULT_FEATURED_PROJECTS_CONFIG: FeaturedProjectsConfig = {

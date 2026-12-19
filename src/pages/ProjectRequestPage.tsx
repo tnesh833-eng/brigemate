@@ -108,11 +108,8 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
   const isPptService = form.websiteCategory.toLowerCase().includes('ppt');
 
   const validateStep1 = () => {
-    if (oauthConfigured && !linkedinConnected) {
-      return 'LinkedIn verification is mandatory. Please click "Continue with LinkedIn" above.';
-    }
     if (!form.name.trim()) return 'Please enter your full name.';
-    if (!sanitizeLinkedInProfileUrl(form.linkedinProfileUrl)) {
+    if (form.linkedinProfileUrl.trim() && !sanitizeLinkedInProfileUrl(form.linkedinProfileUrl)) {
       return 'Please provide a valid LinkedIn Profile URL (https://www.linkedin.com/in/your-handle).';
     }
     if (!isValidEmail(form.email)) return 'Please enter a valid email address.';

@@ -128,21 +128,23 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
       setSubmitMessage({ ok: false, text: 'Maximum 4 screenshots allowed per showcase project.' });
       return;
     }
+    if (file.size > 2 * 1024 * 1024) {
+      setSubmitMessage({ ok: false, text: 'Screenshot is too large. Please upload an image under 2MB.' });
+      return;
+    }
     setUploadingShot(true);
     setSubmitMessage(null);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/uploads?kind=image', {
-        method: 'POST',
-        body: fd,
-        credentials: 'include',
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Unable to read image file.'));
+        reader.readAsDataURL(file);
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Screenshot upload failed.');
+      if (!dataUrl.startsWith('data:image/')) {
+        throw new Error('Invalid image file.');
       }
-      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, data.url] }));
+      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, dataUrl] }));
     } catch (err) {
       setSubmitMessage({
         ok: false,
@@ -191,10 +193,6 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
 
   const handleSubmitProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!connected || !user || !user.linkedinSub) {
-      setSubmitMessage({ ok: false, text: 'Mandatory LinkedIn authentication is required to submit a project.' });
-      return;
-    }
     if (!termsAccepted) {
       setSubmitMessage({ ok: false, text: 'You must read and accept the Project Showcase Terms & Conditions.' });
       return;
@@ -389,6 +387,17 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                               alt={`${proj.title}`}
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"
+                              loading="lazy"
+                              onError={(e) => {
+                                const el = e.currentTarget;
+                                el.onerror = null;
+                                el.style.display = 'none';
+                                const parent = el.parentElement;
+                                if (parent) {
+                                  parent.classList.add('flex', 'items-center', 'justify-center', 'p-6', 'text-center');
+                                  parent.innerHTML = `<span class="font-display text-lg text-[#0F172A]/70">Project Preview</span>`;
+                                }
+                              }}
                             />
                           </div>
                         ) : (
@@ -863,16 +872,16 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
               </div>
             </section>
 
-            {/* Section 4: Mandatory LinkedIn Auth & T&C Acceptance */}
+            {/* Section 4: LinkedIn Auth (Optional) & T&C Acceptance */}
             <div className="space-y-6 pt-4 border-t border-[#DCE3EE]">
               {!connected || !user ? (
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-amber-900 font-semibold text-xs uppercase tracking-wider">
-                    <ShieldCheck className="w-4 h-4 text-amber-700" />
-                    <span>Mandatory LinkedIn Authentication Required</span>
+                <div className="bg-[#F7F9FC] border border-[#CBD5E1]/40 rounded-xl p-5 space-y-3">
+                  <div className="flex items-center gap-2 text-[#0F172A] font-semibold text-xs uppercase tracking-wider">
+                    <ShieldCheck className="w-4 h-4 text-[#0F766E]" />
+                    <span>LinkedIn Authentication (Optional)</span>
                   </div>
-                  <p className="text-xs text-amber-900/80 leading-relaxed">
-                    IDEA BRIDGE requires official LinkedIn authentication before submitting a project to the Public Showcase. We never collect passwords; authentication verifies your identity and creator profile.
+                  <p className="text-xs text-[#334155]/80 leading-relaxed">
+                    You can optionally authenticate with LinkedIn to verify your identity and auto-fill your creator profile. We never collect passwords.
                   </p>
                   <button
                     type="button"
@@ -880,7 +889,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0A66C2] text-white text-xs font-semibold hover:bg-[#004182] cursor-pointer"
                   >
                     <Linkedin className="w-3.5 h-3.5" />
-                    Authenticate with LinkedIn
+                    Authenticate with LinkedIn (Optional)
                   </button>
                 </div>
               ) : (
@@ -930,7 +939,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
 
             <button
               type="submit"
-              disabled={submitting || uploadingShot || uploadingDoc || !connected || !user || !termsAccepted}
+              disabled={submitting || uploadingShot || uploadingDoc || !termsAccepted}
               className="px-6 py-3 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting ? s.submittingBtn : s.submitBtn}
@@ -981,7 +990,9 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                     src={sanitizeLocalOrHttpUrl(src)}
                     alt={`${docProject.title} ${i + 1}`}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
                     className="w-full rounded-xl border border-[#CBD5E1]/30 object-cover aspect-video"
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   />
                 ))}
               </div>
@@ -1107,9 +1118,9 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
 
             <div className="space-y-4 text-xs sm:text-sm text-[#334155]/85 leading-relaxed">
               <div className="space-y-2">
-                <h4 className="font-semibold text-[#0F172A] text-sm">1. Mandatory LinkedIn Authentication</h4>
+                <h4 className="font-semibold text-[#0F172A] text-sm">1. LinkedIn Authentication (Optional)</h4>
                 <p>
-                  To ensure accountability and prevent unauthorized uploads, all project submitters must authenticate securely via official LinkedIn OAuth. IDEA BRIDGE never collects or stores your LinkedIn password.
+                  You may optionally authenticate via LinkedIn to verify your identity and creator profile. IDEA BRIDGE never collects or stores your LinkedIn password.
                 </p>
               </div>
 

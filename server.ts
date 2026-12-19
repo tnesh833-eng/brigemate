@@ -225,16 +225,40 @@ app.post('/api/uploads', (req: Request, res: Response) => {
       }
     }
 
+    const isImage = ALLOWED_IMAGE_EXT.has(ext) || /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '');
     const maxBytes = ALLOWED_VIDEO_EXT.has(ext)
       ? 60 * 1024 * 1024
       : ALLOWED_DOC_EXT.has(ext)
         ? 15 * 1024 * 1024
-        : 5 * 1024 * 1024;
+        : 2 * 1024 * 1024;
 
-    if (file.size > maxBytes || (kind === 'image' && file.size > 5 * 1024 * 1024)) {
+    if (file.size > maxBytes) {
       fs.unlink(file.path, () => {});
-      res.status(400).json({ error: 'File exceeds allowed size limit.' });
+      res.status(400).json({ error: isImage ? 'Image is too large. Please upload an image under 2MB.' : 'File exceeds allowed size limit.' });
       return;
+    }
+
+    // For images, return a persistent data URL (works on Vercel/serverless and survives redeploys).
+    if (isImage || kind === 'image') {
+      try {
+        const buf = fs.readFileSync(file.path);
+        fs.unlink(file.path, () => {});
+        const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
+          ? file.mimetype
+          : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        res.status(201).json({
+          url: dataUrl,
+          name: file.originalname,
+          size: file.size,
+          mimeType: mime,
+        });
+        return;
+      } catch {
+        fs.unlink(file.path, () => {});
+        res.status(500).json({ error: 'Unable to process uploaded image.' });
+        return;
+      }
     }
 
     res.status(201).json({
@@ -769,10 +793,6 @@ app.put('/api/auth/linkedin/profile', async (req: Request, res: Response) => {
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn first.' });
-    return;
-  }
 
   try {
     const b = req.body ?? {};
@@ -1129,10 +1149,6 @@ app.post('/api/videos', async (req: Request, res: Response) => {
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn to upload or publish videos.' });
-    return;
-  }
 
   try {
     const b = req.body ?? {};
@@ -1162,10 +1178,10 @@ app.post('/api/videos', async (req: Request, res: Response) => {
         category: category.slice(0, 100),
         duration: String(b.duration ?? '').trim().slice(0, 30),
         thumbnailUrl: sanitizeImageInput(b.thumbnailUrl),
-        authorSub: user.linkedinSub,
-        authorName: user.fullName || 'IDEA BRIDGE Member',
-        authorAvatar: user.avatarUrl || '',
-        authorLinkedinUrl: user.linkedinProfileUrl || sanitizeLinkedInProfileUrl(b.authorLinkedinUrl),
+        authorSub: user?.linkedinSub || `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`, 
+        authorName: user?.fullName || String(b.authorName ?? '').trim() || 'Guest Member',
+        authorAvatar: user?.avatarUrl || '',
+        authorLinkedinUrl: user?.linkedinProfileUrl || sanitizeLinkedInProfileUrl(b.authorLinkedinUrl),
         publishedDate: new Date().toISOString().split('T')[0],
         publicationStatus: 'Published',
         isFeatured: false,
@@ -1324,16 +1340,8 @@ app.post('/api/announcements', async (req: Request, res: Response) => {
   const isAdmin = await isFirebaseAdminRequest(req);
   const user = await getLinkedInUserFromRequest(req);
 
-  if (!isAdmin && !user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn to publish a Latest Program announcement.' });
-    return;
-  }
-  if (!isAdmin && user && !isAllowedRequestOrigin(req)) {
+  if (!isAdmin && !isAllowedRequestOrigin(req)) {
     res.status(403).json({ error: 'Invalid request origin.' });
-    return;
-  }
-  if (!isAdmin && user && !user.isAuthorizedPublisher) {
-    res.status(403).json({ error: 'Your account is not authorized to publish program updates.' });
     return;
   }
 
@@ -1488,16 +1496,13 @@ app.post('/api/community/posts', async (req: Request, res: Response) => {
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn to publish a community post.' });
-    return;
-  }
 
   try {
     const b = req.body ?? {};
     const content = String(b.content ?? '').trim();
     const category = String(b.category ?? 'Project Update').trim();
     const imageUrl = sanitizeImageInput(b.imageUrl);
+    const guestName = String(b.authorName ?? '').trim();
 
     if (content.length < 3 || content.length > 3000) {
       res.status(400).json({ error: 'Post content must be between 3 and 3000 characters.' });
@@ -1507,11 +1512,11 @@ app.post('/api/community/posts', async (req: Request, res: Response) => {
     const inserted = await db
       .insert(communityPosts)
       .values({
-        authorSub: user.linkedinSub,
-        authorName: user.fullName || 'IDEA BRIDGE Developer',
-        authorAvatar: user.avatarUrl || '',
-        authorHeadline: user.headline || 'IDEA BRIDGE Community Member',
-        authorLinkedinUrl: user.linkedinProfileUrl || sanitizeLinkedInProfileUrl(b.authorLinkedinUrl),
+        authorSub: user?.linkedinSub || `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`,
+        authorName: user?.fullName || guestName || 'Guest Member',
+        authorAvatar: user?.avatarUrl || '',
+        authorHeadline: user?.headline || 'IDEA BRIDGE Community Member',
+        authorLinkedinUrl: user?.linkedinProfileUrl || sanitizeLinkedInProfileUrl(b.authorLinkedinUrl),
         category: category.slice(0, 60),
         content,
         imageUrl,
@@ -1539,10 +1544,6 @@ app.put('/api/community/posts/:id', async (req: Request, res: Response) => {
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn.' });
-    return;
-  }
 
   const id = Number(req.params.id);
   try {
@@ -1619,17 +1620,14 @@ app.post('/api/community/posts/:id/like', async (req: Request, res: Response) =>
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn to like posts.' });
-    return;
-  }
+  const userSub = user?.linkedinSub || `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
 
   const postId = Number(req.params.id);
   try {
     const existing = await db
       .select()
       .from(communityPostLikes)
-      .where(and(eq(communityPostLikes.postId, postId), eq(communityPostLikes.userSub, user.linkedinSub)))
+      .where(and(eq(communityPostLikes.postId, postId), eq(communityPostLikes.userSub, userSub)))
       .limit(1);
 
     let liked = false;
@@ -1637,7 +1635,7 @@ app.post('/api/community/posts/:id/like', async (req: Request, res: Response) =>
       await db.delete(communityPostLikes).where(eq(communityPostLikes.id, existing[0].id));
       liked = false;
     } else {
-      await db.insert(communityPostLikes).values({ postId, userSub: user.linkedinSub });
+      await db.insert(communityPostLikes).values({ postId, userSub });
       liked = true;
     }
 
@@ -1659,10 +1657,6 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please sign in with LinkedIn to comment.' });
-    return;
-  }
 
   const postId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
@@ -1816,10 +1810,6 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
 
   try {
     const viewer = await getLinkedInUserFromRequest(req);
-    if (!viewer || !viewer.linkedinSub) {
-      res.status(401).json({ error: 'Mandatory LinkedIn authentication is required to submit a project to the Showcase.' });
-      return;
-    }
 
     const b = req.body ?? {};
     const termsAccepted = Boolean(b.termsAccepted);
@@ -2077,19 +2067,13 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
   }
 
   const linkedinUser = await getLinkedInUserFromRequest(req);
-  if (isLinkedInOAuthConfigured() && !linkedinUser) {
-    res.status(401).json({
-      error: 'LinkedIn authentication is mandatory before submitting a project request. Please verify with LinkedIn first.',
-    });
-    return;
-  }
 
   try {
     await ensureBaselineSeed();
     const body = req.body ?? {};
     const name = String(body.name ?? linkedinUser?.fullName ?? '').trim();
     const email = String(body.email ?? linkedinUser?.email ?? '').trim();
-    const phone = String(body.phone ?? '').trim(); // OPTIONAL when LinkedIn is verified
+    const phone = String(body.phone ?? '').trim(); // optional
     const city = String(body.city ?? '').trim();
     const educationBackground = String(body.educationBackground ?? '').trim();
     const linkedinProfileUrl = sanitizeLinkedInProfileUrl(
@@ -2145,9 +2129,9 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Please provide a valid full name and email address.' });
       return;
     }
-    if (!linkedinProfileUrl) {
+    if (body.linkedinProfileUrl && !linkedinProfileUrl) {
       res.status(400).json({
-        error: 'A valid LinkedIn Profile URL (https://www.linkedin.com/in/...) is required for every order.',
+        error: 'Please provide a valid LinkedIn Profile URL (https://www.linkedin.com/in/...) or leave it blank.',
       });
       return;
     }
@@ -2670,7 +2654,7 @@ Capabilities:
 6. ideabridge-mate Platform Guidance:
    - 6 Core Digital Services: Website Development, Portfolio Development, PPT Presentation Creation (8–16 slides), Document Creation, Custom Web Apps, and Build My Website.
    - First eligible customer order is completely FREE (₹0). Second and subsequent orders are paid.
-   - Public Project Showcase with mandatory LinkedIn authentication and creator IP ownership.
+   - Public Project Showcase with optional LinkedIn authentication and creator IP ownership.
    - Book a Call consultation scheduling.
 
 Formatting: Use clean Markdown headers (###), bullet points, tables when useful, and code blocks with markdown syntax like \`\`\`javascript or \`\`\`python. Be thorough but not repetitive.`;
@@ -4622,6 +4606,63 @@ app.post('/api/admin/notifications/read-all', requireAdmin, async (_req: AuthReq
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'Unable to mark notifications read.' });
+  }
+});
+
+function toCsv(rows: Record<string, unknown>[]) {
+  if (!rows.length) return '';
+  const headers = Object.keys(rows[0]);
+  const esc = (v: unknown) => {
+    const s = v == null ? '' : Array.isArray(v) ? v.join(' | ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [headers.join(','), ...rows.map((r) => headers.map((h) => esc((r as any)[h])).join(','))].join('\n');
+}
+
+app.get('/api/admin/export/:type', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const type = String(req.params.type || '').toLowerCase();
+    let rows: Record<string, unknown>[] = [];
+    let filename = 'export.csv';
+    if (type === 'showcase') {
+      const items = await db.select().from(showcaseProjects).orderBy(desc(showcaseProjects.createdAt));
+      rows = items.map((p) => ({
+        submissionCode: p.submissionCode,
+        title: p.title,
+        category: p.category,
+        technologiesUsed: p.technologiesUsed,
+        developerName: p.displayName,
+        institution: p.institutionName,
+        college: p.collegeName,
+        email: p.contactEmail,
+        phone: p.contactNumber,
+        linkedinUrl: p.linkedinUrl,
+        githubUrl: p.githubUrl,
+        demoUrl: p.demoUrl,
+        summary: p.summary,
+        moderationStatus: p.moderationStatus,
+        createdAt: p.createdAt,
+      }));
+      filename = 'project-showcase.csv';
+    } else if (type === 'orders' || type === 'inquiries') {
+      const items = await db.select().from(clientInquiries).orderBy(desc(clientInquiries.createdAt));
+      rows = items.map((o) => ({ ...(o as any) }));
+      filename = 'client-orders.csv';
+    } else if (type === 'requirements') {
+      const items = await db.select().from(projectRequirements).orderBy(desc(projectRequirements.createdAt));
+      rows = items.map((r) => ({ ...(r as any) }));
+      filename = 'project-requirements.csv';
+    } else {
+      res.status(400).json({ error: 'Unknown export type. Use showcase, orders, or requirements.' });
+      return;
+    }
+    const csv = toCsv(rows);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send('\uFEFF' + csv);
+  } catch (error) {
+    console.error('Export failed:', error);
+    res.status(500).json({ error: 'Unable to export data.' });
   }
 });
 

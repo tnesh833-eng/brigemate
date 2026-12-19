@@ -81,22 +81,24 @@ export const VideosPage: React.FC<VideosPageProps> = ({ onNavigate }) => {
 
   const handleThumbnailUpload = async (file: File | undefined) => {
     if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setFormError('Thumbnail is too large. Please upload an image under 2MB.');
+      return;
+    }
     setFormError('');
     setUploadingThumb(true);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/uploads?kind=image', {
-        method: 'POST',
-        body: fd,
-        credentials: 'include',
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Unable to read image file.'));
+        reader.readAsDataURL(file);
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setFormError(data.error || 'Thumbnail upload failed.');
+      if (!dataUrl.startsWith('data:image/')) {
+        setFormError('Invalid image file.');
         return;
       }
-      setThumbnailUrl(data.url);
+      setThumbnailUrl(dataUrl);
     } catch {
       setFormError('Network error while uploading thumbnail.');
     } finally {
@@ -108,10 +110,6 @@ export const VideosPage: React.FC<VideosPageProps> = ({ onNavigate }) => {
     e.preventDefault();
     setFormError('');
     setFormSuccess('');
-    if (!connected) {
-      setFormError('Please sign in with LinkedIn to upload or publish videos.');
-      return;
-    }
     if (!title.trim() || description.trim().length < 5) {
       setFormError('Please provide a video title and short description.');
       return;
