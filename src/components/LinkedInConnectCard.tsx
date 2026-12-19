@@ -16,7 +16,7 @@ export const LinkedInConnectCard: React.FC<LinkedInConnectCardProps> = ({
   title,
   subtitle,
   fallbackNotice,
-  requireProfileUrl = true,
+  requireProfileUrl = false,
   onProfileUrlChange,
   compact = false,
 }) => {
