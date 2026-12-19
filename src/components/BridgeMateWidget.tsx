@@ -1506,6 +1506,60 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     }
 
     // 8) Device automation commands
+    // Open specific websites
+    if (/^open\s+google$/i.test(text) || /^go\s+to\s+google$/i.test(text)) {
+      commitUserMessage();
+      window.open('https://www.google.com', '_blank');
+      replyAndContinue('Opening Google.');
+      return true;
+    }
+
+    if (/^open\s+youtube$/i.test(text) || /^go\s+to\s+youtube$/i.test(text)) {
+      commitUserMessage();
+      window.open('https://www.youtube.com', '_blank');
+      replyAndContinue('Opening YouTube.');
+      return true;
+    }
+
+    if (/^open\s+github$/i.test(text) || /^go\s+to\s+github$/i.test(text)) {
+      commitUserMessage();
+      window.open('https://github.com', '_blank');
+      replyAndContinue('Opening GitHub.');
+      return true;
+    }
+
+    // Open websites (fallback)
+    if (/^\s*(open|go\s+to)\s+(\w+)\.com$/i.test(text)) {
+      const match = text.match(/^\s*(open|go\s+to)\s+(\w+)\.com$/i);
+      const site = match[2].toLowerCase();
+      const urls = { google: 'https://www.google.com', youtube: 'https://www.youtube.com', github: 'https://github.com' };
+      if (urls[site]) {
+        commitUserMessage();
+        window.open(urls[site], '_blank');
+        replyAndContinue(`Opening ${site}.`);
+      } else {
+        replyAndContinue(`I can open ${site}. Please say open google, open youtube, or open github.`);
+      }
+      return true;
+    }
+
+    // Send email
+    if (/^send\s+email/i.test(text) || /^email\s+someone/i.test(text)) {
+      commitUserMessage();
+      replyAndContinue('I will add a send email task to your Task Automation. Please tell me the recipient and subject.');
+      const addMatch = text.match(/^(?:send|email)\s+(?:a\s+)?email\s+(?:to\s+)?(.+?)(?:\s+with\s+subject\s+(.+))?$/i);
+      if (addMatch) {
+        const recipient = (addMatch[1] || '').trim();
+        const subject = (addMatch[2] || '').trim();
+        const task = addTaskFromCommand(`email to ${recipient} with subject ${subject}`);
+        if (task) {
+          setEngine('tasks');
+          replyAndContinue(`Added task: ${task.title}. It is saved in Task Automation.`);
+        }
+      }
+      return true;
+    }
+
     if (/^(?:enable|turn on|allow|start)\s+(?:device\s+)?notifications?$/i.test(text)) {
       commitUserMessage();
       const permission = await requestDeviceNotifications();
@@ -1537,6 +1591,21 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       commitUserMessage();
       await shareTasksToDevice();
       replyAndContinue('I have prepared your task plan to share from this device.');
+      return true;
+    }
+
+    // Open Google
+    if (/^open\s+google$/i.test(text) || /^go\s+to\s+google$/i.test(text)) {
+      commitUserMessage();
+      window.open('https://www.google.com', '_blank');
+      replyAndContinue('Opening Google.');
+      return true;
+    }
+
+    // Send email
+    if (/^send\s+email/i.test(text) || /^email\s+someone/i.test(text)) {
+      commitUserMessage();
+      replyAndContinue('I can help you send an email. Please tell me the recipient and subject, or say send email to [name] with subject [topic].');
       return true;
     }
 
