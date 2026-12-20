@@ -622,6 +622,13 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
               >
                 {h.heroCtaSecondary}
               </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin')}
+                className="px-6 py-3.5 rounded-xl border border-white/15 text-[#CBD5E1] text-sm font-semibold hover:bg-white/10 whitespace-nowrap cursor-pointer"
+              >
+                Admin Dashboard
+              </button>
             </div>
           </div>
         </div>
