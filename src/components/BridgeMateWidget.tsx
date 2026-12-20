@@ -1139,11 +1139,31 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       // user cancelled or share failed; fall back to clipboard
     }
     try {
+      if (!navigator.clipboard) {
+        // Fallback for browsers without Clipboard API
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.readOnly = true;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+          document.execCommand('copy');
+          setAutomationStatus('Task plan copied to your clipboard and ready to share or paste anywhere.');
+          document.body.removeChild(textarea);
+          return true;
+        } catch (execError) {
+          document.body.removeChild(textarea);
+          throw execError;
+        }
+      }
       await navigator.clipboard.writeText(text);
       setAutomationStatus('Task plan copied to your clipboard and ready to share or paste anywhere.');
       return true;
     } catch {
-      setAutomationStatus('Sharing is not available in this browser.');
+      // Fallback: try using the share API or show informative message
+      setAutomationStatus('Clipboard access not available. Use the share button below or try again.');
       return false;
     }
   };
