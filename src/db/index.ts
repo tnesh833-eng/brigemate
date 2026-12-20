@@ -20,8 +20,13 @@ export const createPool = () => {
   if (!global._postgresPool) {
     let connectionString = process.env['DATABASE_URL'];
     let sslConfig: { rejectUnauthorized: boolean } | undefined;
-    if (connectionString && (connectionString.includes('supabase.co') || connectionString.includes('neon.tech') || connectionString.includes('sslmode=require'))) {
+    let disablePreparedStatements = false;
+
+    // Supabase/Neon special handling
+    if (connectionString && (connectionString.includes('supabase.co') || connectionString.includes('neon.tech'))) {
       sslConfig = { rejectUnauthorized: false };
+      // Disable prepared statements for Supabase transaction pooler to avoid errors
+      disablePreparedStatements = true;
       // pg treats sslmode=require in the connection string as verify-full (strict cert validation),
       // overriding the explicit ssl config below. Remove it so our ssl settings are respected.
       try {
@@ -42,6 +47,9 @@ export const createPool = () => {
             ssl: sslConfig,
             max: 5,
             connectionTimeoutMillis: 15000,
+            // Disable prepared statements for Supabase transaction pooler
+            // to avoid "prepared statement does not exist" errors
+            ...(disablePreparedStatements ? { prepare: false } : {}),
           }
         : {
             host: process.env['SQL_HOST'],
