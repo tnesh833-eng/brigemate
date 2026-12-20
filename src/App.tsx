@@ -290,12 +290,23 @@ export function App() {
       );
     }
 
+    if (pathname === '/') {
+      return (
+        <HomePage
+          data={bootstrap}
+          onNavigate={navigate}
+          onBuildWebsite={openBridgeMateWebsiteFlow}
+        />
+      );
+    }
+
     return (
-      <HomePage
-        data={bootstrap}
-        onNavigate={navigate}
-        onBuildWebsite={openBridgeMateWebsiteFlow}
-      />
+      <div className="max-w-3xl mx-auto px-4 py-20 text-center space-y-4">
+        <p className="text-xs font-mono uppercase tracking-widest text-[#0F766E]">404</p>
+        <h1 className="font-display text-3xl font-semibold text-[#0F172A]">Page not found</h1>
+        <p className="text-sm text-[#475569]">The page you’re looking for doesn’t exist or was moved.</p>
+        <button type="button" onClick={() => navigate('/')} className="inline-flex items-center px-5 py-2.5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold hover:bg-[#115E59] cursor-pointer">Go Home</button>
+      </div>
     );
   };
 
