@@ -286,7 +286,7 @@ function checkRateLimit(key: string, maxRequests = 20, windowMs = 60_000): boole
 function sanitizeImageInput(input: unknown): string {
   const val = String(input ?? '').trim();
   if (!val) return '';
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length < 1_500_000) {
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length < 4_000_000) {
     return val;
   }
   return sanitizeLocalOrHttpUrl(val);
