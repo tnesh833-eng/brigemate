@@ -37,15 +37,33 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/showcase')
-      .then((res) => (res.ok ? res.json() : { items: [] }))
-      .catch(() => ({ items: [] }))
-      .then((scPayload) => {
-        if (!active) return;
-        if (Array.isArray(scPayload?.items)) {
-          setShowcaseItems(scPayload.items);
+    ;(async () => {
+      try {
+        const user = await fetch('/api/auth/linkedin/status', {
+          credentials: 'include',
+        }).then((r) => r.json());
+
+        if (user.connected && user.user?.linkedinSub) {
+          // Fetch current user's projects
+          const res = await fetch(`/api/projects?visibility=Public`, {
+            credentials: 'include',
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (!active) return;
+            setShowcaseItems(data.items || []);
+          }
+        } else {
+          // Show limited view when not connected
+          setShowcaseItems([]);
         }
-      });
+      } catch {
+        // ignore network flicker
+      } finally {
+        active = false;
+      }
+    })();
+
     return () => {
       active = false;
     };
@@ -603,6 +621,13 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
                 className="px-6 py-3.5 rounded-xl border border-white/25 text-white text-sm font-semibold hover:bg-white/10 whitespace-nowrap cursor-pointer"
               >
                 {h.heroCtaSecondary}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin')}
+                className="px-6 py-3.5 rounded-xl border border-white/15 text-[#CBD5E1] text-sm font-semibold hover:bg-white/10 whitespace-nowrap cursor-pointer"
+              >
+                Admin Dashboard
               </button>
             </div>
           </div>
