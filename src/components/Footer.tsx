@@ -163,13 +163,6 @@ export const Footer: React.FC<FooterProps> = ({ site, founder, onNavigate }) => 
               {founder?.fullName || 'Tharunesh Sakthikumar'}.
             </p>
             <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => onNavigate('/admin')}
-                className="text-[#94A3B8] hover:text-[#2DD4BF] underline cursor-pointer"
-              >
-                {f.admin}
-              </button>
               <span className="font-mono text-[#64748B]">{site.domainName}</span>
             </div>
           </div>

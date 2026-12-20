@@ -1765,6 +1765,11 @@ app.get('/api/showcase', async (req: Request, res: Response) => {
       .where(and(...conditions))
       .orderBy(desc(showcaseProjects.createdAt));
 
+    const cleanShowcaseText = (v: string) => {
+      const s = String(v || '').trim();
+      if (/Terms\s*&\s*Conditions\s*Acceptance/i.test(s) && /Risk\s*&\s*Responsibility\s*Declaration/i.test(s)) return '';
+      return s;
+    };
     // Never expose creator contactNumber publicly; hide contactEmail unless opted in and not anonymous.
     const safeItems = rows.map((r) => ({
       id: r.id,
@@ -1782,8 +1787,8 @@ app.get('/api/showcase', async (req: Request, res: Response) => {
       linkedinUrl: r.isAnonymous ? '' : r.linkedinUrl,
       githubUrl: r.githubUrl,
       demoUrl: r.demoUrl,
-      summary: r.summary,
-      documentation: r.documentation,
+      summary: cleanShowcaseText(r.summary),
+      documentation: cleanShowcaseText(r.documentation),
       documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
       screenshots: Array.isArray(r.screenshots) ? r.screenshots : [],
       moderationStatus: r.moderationStatus,
@@ -1835,6 +1840,11 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
     const demoUrl = sanitizeHttpUrl(b.demoUrl);
     const summary = String(b.summary ?? '').trim();
     const documentation = String(b.documentation ?? '').trim();
+    const looksLikeTermsText = (v: string) => /Terms\s*&\s*Conditions\s*Acceptance/i.test(v) && /Risk\s*&\s*Responsibility\s*Declaration/i.test(v);
+    if (looksLikeTermsText(summary) || looksLikeTermsText(documentation)) {
+      res.status(400).json({ error: 'Please enter your actual project description/details. Do not paste Terms & Conditions text into project fields.' });
+      return;
+    }
     const rawScreenshots = Array.isArray(b.screenshots) ? b.screenshots.slice(0, 4) : [];
     const screenshots = rawScreenshots.map((s: unknown) => sanitizeImageInput(s)).filter(Boolean);
     const documentationFiles = Array.isArray(b.documentationFiles)
