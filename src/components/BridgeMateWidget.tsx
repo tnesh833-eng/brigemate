@@ -634,6 +634,11 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     orderNumberForCustomer?: number;
   } | null>(null);
 
+  // Image Generation State
+  const [imageGenerationInProgress, setImageGenerationInProgress] = useState(false);
+  const [lastGeneratedImage, setLastGeneratedImage] = useState<string | null>(null);
+  const [imagePrompt, setImagePrompt] = useState('');
+
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
   useEffect(() => {

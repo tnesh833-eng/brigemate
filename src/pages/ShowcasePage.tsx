@@ -391,12 +391,18 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                               onError={(e) => {
                                 const el = e.currentTarget;
                                 el.onerror = null;
-                                el.style.display = 'none';
-                                const parent = el.parentElement;
-                                if (parent) {
-                                  parent.classList.add('flex', 'items-center', 'justify-center', 'p-6', 'text-center');
-                                  parent.innerHTML = `<span class="font-display text-lg text-[#0F172A]/70">Project Preview</span>`;
-                                }
+                                // Fade out the image first, then replace with placeholder
+                                el.style.transition = 'opacity 0.5s ease';
+                                el.style.opacity = '0';
+                                // Wait a moment then hide and show placeholder
+                                setTimeout(() => {
+                                  el.style.display = 'none';
+                                  const parent = el.parentElement;
+                                  if (parent) {
+                                    parent.classList.add('flex', 'items-center', 'justify-center', 'p-6', 'text-center');
+                                    parent.innerHTML = `<span class="font-display text-lg text-[#0F172A]/70">Project Preview</span>`;
+                                  }
+                                }, 3000);
                               }}
                             />
                           </div>

@@ -2293,6 +2293,87 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
   }
 });
 
+// ==========================================
+// AI IMAGE GENERATION ENDPOINT
+// ==========================================
+// Uses Hugging Face Inference API free tier for text-to-image generation.
+// Model: runwayml/stable-diffusion-v1-5 (free tier available)
+// Reference: https://huggingface.co/runwayml/stable-diffusion-v1-5
+app.post('/api/generate-image', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`image-gen:${ip}`, 5, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please wait before generating another image.' });
+    return;
+  }
+
+  try {
+    await ensureBaselineSeed();
+    const settings = await getSettingsMap();
+    const b = req.body ?? {};
+    const prompt = String(b.prompt ?? '').trim();
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt is required.' });
+      return;
+    }
+
+    if (prompt.length > 500) {
+      res.status(400).json({ error: 'Prompt is too long. Keep it under 500 characters.' });
+      return;
+    }
+
+    // Use Hugging Face Inference API for text-to-image
+    // The model is available on free tier without authentication for basic usage
+    // If HF token is configured, use it; otherwise, try public endpoint
+    const HF_TOKEN = process.env['HF_API_TOKEN'];
+    const baseUrl = HF_TOKEN
+      ? `https://api-inference.huggingface.co/models/${HF_TOKEN}`
+      : 'https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5';
+
+    const hfApiUrl = HF_TOKEN ? baseUrl : `https://hf-inference.com/models/runwayml/stable-diffusion-v1-5`;
+
+    const response = await fetch(hfApiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(HF_TOKEN ? { 'Authorization': `Bearer ${HF_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({
+        inputs: prompt,
+        parameters: {
+          negative_prompt: 'low quality, blurry, distorted, bad anatomy',
+          guidance_scale: 7.5,
+          num_inference_steps: 20,
+        },
+      }),
+      timeout: 30000, // 30 second timeout
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Hugging Face API error:', response.status, errorText);
+      // Fallback: return a placeholder indicating the generation service is temporarily unavailable
+      res.status(503).json({ error: 'AI image generation service temporarily unavailable. Please try again later.' });
+      return;
+    }
+
+    // The API returns an image directly (binary blob), not JSON
+    // We need to convert it to a data URL for chat display
+    const buffer = await response.arrayBuffer();
+    const base64 = Buffer.from(buffer).toString('base64');
+    const mimeType = response.headers.get('content-type') || 'image/png';
+    const dataUrl = `data:${mimeType};base64,${base64}`;
+
+    res.status(200).json({
+      imageUrl: dataUrl,
+      prompt: prompt,
+    });
+  } catch (error) {
+    console.error('Image generation failed:', error);
+    res.status(500).json({ error: 'Image generation failed. Please try again.' });
+  }
+});
+
 // Direct Service Order Now endpoint (used by the 6 Digital Services "Order Now" modal)
 app.post('/api/services/order', async (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
