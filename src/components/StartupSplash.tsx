@@ -1,109 +1,59 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
-const SPLASH_SESSION_KEY = 'ideabridge_splash_shown';
 const SPLASH_GIF_SRC = '/assets/aistudio/IdeaBridge_Logo_Formation_Animation__1__2230d358.gif';
-// Exact 1-cycle duration of the 12-frame GIF (12 * 180ms = 2160ms)
-const GIF_PLAY_DURATION_MS = 2160;
-const FADE_DURATION_MS = 500;
-const LOAD_FALLBACK_TIMEOUT_MS = 2500;
-const MAX_SPLASH_TIMEOUT_MS = 5000;
-
-function shouldShowSplashOnMount(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== '1';
-  } catch {
-    return false;
-  }
-}
+const SPLASH_DURATION_MS = 2160;
+const FADE_DURATION_MS = 350;
 
 export const StartupSplash: React.FC = () => {
-  const [visible, setVisible] = useState<boolean>(() => shouldShowSplashOnMount());
-  const [gifLoaded, setGifLoaded] = useState(false);
+  const [visible, setVisible] = useState(true);
   const [fading, setFading] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [ready, setReady] = useState(false);
 
-  // Mark session flag once and enforce hard upper bound timeout
   useEffect(() => {
-    if (!visible) return;
-
-    try {
-      window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage restrictions
-    }
-
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
-      setGifLoaded(true);
-    }
-
-    const hardCapTimer = window.setTimeout(() => {
-      setFading(true);
-    }, MAX_SPLASH_TIMEOUT_MS);
-
-    return () => {
-      window.clearTimeout(hardCapTimer);
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) setReady(true);
     };
-  }, [visible]);
-
-  // Fallback timeout if the GIF fails or stalls before loading
-  useEffect(() => {
-    if (!visible || gifLoaded) return;
-
-    const loadFallbackTimer = window.setTimeout(() => {
-      setFading(true);
-    }, LOAD_FALLBACK_TIMEOUT_MS);
-
-    return () => {
-      window.clearTimeout(loadFallbackTimer);
+    img.onerror = () => {
+      if (!cancelled) setReady(true);
     };
-  }, [visible, gifLoaded]);
-
-  // Once the GIF is loaded, play through once then smoothly fade out
-  useEffect(() => {
-    if (!visible || !gifLoaded) return;
-
-    const playOnceTimer = window.setTimeout(() => {
-      setFading(true);
-    }, GIF_PLAY_DURATION_MS);
-
+    img.src = SPLASH_GIF_SRC;
     return () => {
-      window.clearTimeout(playOnceTimer);
+      cancelled = true;
     };
-  }, [visible, gifLoaded]);
+  }, []);
 
-  // Unmount cleanly after fade-out completes
   useEffect(() => {
-    if (!visible || !fading) return;
-
-    const hideTimer = window.setTimeout(() => {
-      setVisible(false);
-    }, FADE_DURATION_MS);
-
+    if (!ready) return;
+    const fadeTimer = window.setTimeout(() => setFading(true), SPLASH_DURATION_MS);
+    const hideTimer = window.setTimeout(() => setVisible(false), SPLASH_DURATION_MS + FADE_DURATION_MS);
     return () => {
+      window.clearTimeout(fadeTimer);
       window.clearTimeout(hideTimer);
     };
-  }, [visible, fading]);
+  }, [ready]);
 
   if (!visible) return null;
 
   return (
     <div
-      role="status"
-      aria-label="Loading IDEA BRIDGE"
-      className={`fixed inset-0 z-50 bg-white flex items-center justify-center transition-opacity duration-500 ease-out ${
-        fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
-      }`}
+      aria-label="IdeaBridge startup animation"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-white"
+      style={{
+        opacity: fading ? 0 : 1,
+        transition: `opacity ${FADE_DURATION_MS}ms ease`,
+        pointerEvents: fading ? 'none' : 'auto',
+      }}
     >
-      <img
-        ref={imgRef}
-        src={SPLASH_GIF_SRC}
-        alt="IDEA BRIDGE startup animation"
-        onLoad={() => setGifLoaded(true)}
-        onError={() => setFading(true)}
-        decoding="sync"
-        className="w-[180px] sm:w-[230px] md:w-[270px] lg:w-[300px] max-w-[70vw] max-h-[70vh] h-auto object-contain select-none"
-      />
+      {ready && (
+        <img
+          src={SPLASH_GIF_SRC}
+          alt="IDEA BRIDGE startup animation"
+          className="w-[72vw] max-w-[420px] sm:max-w-[520px] md:max-w-[620px] h-auto object-contain"
+          draggable={false}
+        />
+      )}
     </div>
   );
 };

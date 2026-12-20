@@ -34,13 +34,13 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
 };
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
-  brandName: 'ideabridge-mate',
+  brandName: 'IdeaBridge',
   tagline: "Connecting people's ideas with digital solutions.",
   domainName: 'ideabridge-mate.vercel.app',
   adminNotificationEmail: 'db7059858@gmail.com',
   officialContactEmail: 'db7059858@gmail.com',
   independentDisclaimer:
-    'ideabridge-mate is an independent digital services and developer connection platform. All listed programs, events, and showcases are independently verified before publication.',
+    'IdeaBridge is an independent digital services and developer connection platform. All listed programs, events, and showcases are independently verified before publication.',
   defaultPaidProjectPriceInr: 900,
   milestoneSplitCount: 3,
   thirdPartyDisclosure:
