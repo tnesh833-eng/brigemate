@@ -1612,7 +1612,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     if (/^(?:open|show|go to)\s+(?:the\s+)?(?:voice|voice ai)(?:\s+tab|\s+mode)?$/i.test(text)) {
       commitUserMessage();
       setEngine('voice');
-      replyAndContinue('Voice AI is ready.');
+      replyAndContinue('Skydive mode is ready.');
       return true;
     }
 
@@ -1787,7 +1787,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
             <div className="bg-[#0E1726] border-b border-[#1E293B] px-3 py-1.5 flex items-center gap-1 overflow-x-auto text-xs shrink-0 scrollbar-none">
               {[
                 { id: 'chat' as const, label: 'Chat & Code', icon: MessageSquare },
-                { id: 'voice' as const, label: 'Voice AI', icon: Mic },
+                { id: 'voice' as const, label: 'Skydive', icon: Mic },
                 { id: 'tasks' as const, label: 'Task Automation', icon: ListTodo },
                 { id: 'research' as const, label: 'Project Research', icon: Sparkles },
                 { id: 'papers' as const, label: 'Academic Papers', icon: BookOpen },
@@ -2255,7 +2255,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         </p>
                       )}
                       <p className="text-[10px] text-[#64748B] leading-relaxed">
-                        BridgeMate only uses browser-approved permissions (microphone, notifications, calendar file download, share sheet). It never silently controls other apps on your device. Say &ldquo;Add task ...&rdquo;, &ldquo;Complete task ...&rdquo;, or &ldquo;Plan sprint for ...&rdquo; in Voice AI.
+                        BridgeMate only uses browser-approved permissions (microphone, notifications, calendar file download, share sheet). It never silently controls other apps on your device. Say &ldquo;Add task ...&rdquo;, &ldquo;Complete task ...&rdquo;, or &ldquo;Plan sprint for ...&rdquo; in Skydive mode.
                       </p>
                     </div>
                   </div>
@@ -2294,7 +2294,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
                     {tasks.filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter)).length === 0 && (
                       <div className="text-center text-xs text-[#64748B] bg-white border border-dashed border-[#CBD5E1] rounded-xl p-6">
-                        No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in Voice AI.
+                        No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in Skydive mode.
                       </div>
                     )}
                     {tasks
