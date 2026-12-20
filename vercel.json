@@ -3,12 +3,14 @@
   "buildCommand": "env -u npm_config_cache_dir -u NPM_CONFIG_CACHE_DIR npm run build",
   "outputDirectory": "dist",
   "installCommand": "env -u npm_config_cache_dir -u NPM_CONFIG_CACHE_DIR npm install --legacy-peer-deps --no-audit --no-fund",
-  "routes": [
-    { "src": "/api/(.*)", "dest": "/api" },
-    { "src": "/sw\\.js$", "dest": "/sw.js" },
-    { "src": "/(.*)", "dest": "index.html" }
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api" },
+    { "source": "/(.*)", "destination": "/index.html" }
   ],
   "crons": [
-    { "path": "/api/cron/daily-research", "schedule": "0 1 * * *" }
+    {
+      "path": "/api/cron/daily-research",
+      "schedule": "0 1 * * *"
+    }
   ]
 }
