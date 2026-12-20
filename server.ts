@@ -2438,6 +2438,67 @@ app.post('/api/community/posts/:id/share', async (req: Request, res: Response) =
 });
 
 // ==========================================
+// STUDENT DASHBOARD API
+// ==========================================
+app.get('/api/student-profile', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await getLinkedInUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({
+      linkedinSub: user.linkedinSub,
+      email: user.email,
+      fullName: user.fullName,
+      headline: user.headline,
+      avatarUrl: user.avatarUrl,
+    });
+  } catch (error) {
+    console.error('Student profile fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch student profile.' });
+  }
+});
+
+app.get('/api/student-opportunities', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await getLinkedInUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const opportunities = await db
+      .select()
+      .from(opportunities)
+      .where(sql`${opportunities.linkedinSub} = ${user.linkedinSub} OR ${opportunities.publicationStatus} = 'Published'`)
+      .orderBy(desc(opportunities.isFeatured), desc(opportunities.createdAt));
+    res.json({ opportunities });
+  } catch (error) {
+    console.error('Student opportunities fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch student opportunities.' });
+  }
+});
+
+app.get('/api/student-projects', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = await getLinkedInUserFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const projects = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.authorSub, user.linkedinSub))
+      .orderBy(desc(showcaseProjects.createdAt));
+    res.json({ projects });
+  } catch (error) {
+    console.error('Student projects fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch student projects.' });
+  }
+});
+
+// ==========================================
 // PROJECT SHOWCASE (PUBLIC)
 // ==========================================
 app.get('/api/showcase', async (req: Request, res: Response) => {

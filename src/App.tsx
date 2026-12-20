@@ -280,6 +280,12 @@ export function App() {
     if (pathname === '/deployment-guide') {
       return <DeploymentGuidePage site={bootstrap.site} />;
     }
+    if (pathname === '/customer-dashboard') {
+      return <CustomerDashboardPage onNavigate={navigate} />;
+    }
+    if (pathname === '/student-dashboard') {
+      return <StudentDashboardPage onNavigate={navigate} />;
+    }
     if (pathname === '/admin') {
       return (
         <AdminDashboardPage
