@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   BookOpen,
   Building2,
@@ -18,6 +18,10 @@ import {
   Upload,
   UserCheck,
   X,
+  Eye,
+  Heart,
+  Link2,
+  MessageSquare,
 } from 'lucide-react';
 import { SHOWCASE_CATEGORIES, type ShowcaseProject } from '../types/platform';
 import {
@@ -27,6 +31,7 @@ import {
 } from '../lib/validation';
 import { useLinkedInAuth } from '../lib/linkedinAuth';
 import { useLanguage } from '../lib/i18n';
+import { useToast } from '@/components/ui/use-toast';
 
 interface ShowcasePageProps {
   onNavigate?: (path: string) => void;
@@ -60,6 +65,10 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     createdAt?: string;
   } | null>(null);
   const [screenshotInput, setScreenshotInput] = useState('');
+  const [showFullscreenShot, setShowFullscreenShot] = useState(false);
+  const [shotFullscreen, setShotFullscreen] = useState('');
+  const [shotFullscreenIndex, setShotFullscreenIndex] = useState(0);
+  const [showFullscreenShotNav, setShowFullscreenShotNav] = useState(false);
   const [form, setForm] = useState({
     title: '',
     category: SHOWCASE_CATEGORIES[0] as string,
@@ -71,11 +80,12 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     contactNumber: '',
     linkedinUrl: '',
     githubUrl: '',
-    demoUrl: '',
+    linkedinProfileUrl: '',
     summary: '',
     documentation: '',
     screenshots: [] as string[],
     documentationFiles: [] as Array<{ name: string; url: string }>,
+    bookmarked: false,
   });
 
   useEffect(() => {
@@ -153,6 +163,23 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     } finally {
       setUploadingShot(false);
     }
+  };
+
+  const openScreenshotFullscreen = (url: string, idx: number) => {
+    setShotFullscreen(url);
+    setShotFullscreenIndex(idx);
+    setShowFullscreenShot(true);
+  };
+
+  const closeScreenshotFullscreen = () => {
+    setShowFullscreenShot(false);
+    setShotFullscreen('');
+    setShotFullscreenIndex(0);
+    setShowFullscreenShotNav(false);
+  };
+
+  const toggleScreenshotNav = () => {
+    setShowFullscreenShotNav(prev => !prev);
   };
 
   const handleUploadDoc = async (file: File) => {
@@ -683,13 +710,14 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                     {form.screenshots.map((shot, idx) => (
                       <div
                         key={idx}
-                        className="relative rounded-lg overflow-hidden border border-[#CBD5E1]/30 aspect-video bg-[#0B1320]"
+                        className="relative rounded-lg overflow-hidden cursor-pointer"
+                        onClick={() => openScreenshotFullscreen(shot, idx)}
                       >
                         <img
                           src={sanitizeLocalOrHttpUrl(shot)}
                           alt={`Screenshot ${idx + 1}`}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover hover:opacity-90 transition-opacity duration-300"
                         />
                         <button
                           type="button"
@@ -706,6 +734,32 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                         </button>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Fullscreen Screenshot Preview Modal */}
+                {showFullscreenShot && (
+                  <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 transition-opacity duration-300" onClick={closeScreenshotFullscreen} aria-label="Close fullscreen preview">
+                    <button
+                      type="button"
+      onClick={e => e.stopPropagation()}
+      className="absolute top-4 right-4 text-white text-2xl hover:text-gray-300"
+    >
+      <X className="w-6 h-6" aria-hidden="true" />
+    </button>
+                    <img
+                      src={sanitizeLocalOrHttpUrl(shotFullscreen)}
+                      alt={`Project screenshot ${shotFullscreenIndex + 1}`}
+                      className="max-w-full max-h-full object-contain rounded-lg"
+                    />
+                    {showFullscreenShotNav && (
+                      <div className="absolute top-1/2 -left-4 transform -translate-y-1/2 text-3xl text-white hover:text-gray-300">
+                        <ArrowLeft className="w-5 h-5" aria-hidden="true" />
+                        <div className="absolute top-1/2 -right-4 transform -translate-y-1/2 text-3xl text-white hover:text-gray-300">
+                          <ArrowRight className="w-5 h-5" aria-hidden="true" />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

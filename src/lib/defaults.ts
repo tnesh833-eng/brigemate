@@ -14,7 +14,7 @@ export const DEFAULT_HOMEPAGE_CONFIG: HomepageConfig = {
   primaryCtaLink: '/project-requirement',
   secondaryCtaLabel: 'Explore Services',
   secondaryCtaLink: '/services',
-  heroImageUrl: '/src/assets/images/hero_bridge_studio_1797313573235.jpg',
+  heroImageUrl: '/assets/images/hero.jpg',
   welcomeTitle: 'Web Development & Digital Craft',
   welcomeDescription:
     'Commission clean websites, personal portfolios, presentations, and custom builds.',
@@ -151,9 +151,9 @@ export const DEFAULT_FEATURED_PROJECTS_CONFIG: FeaturedProjectsConfig = {
       'RATHIMA is an AI automation-focused project associated with IDEA BRIDGE supporting AI voice interaction, voice-over generation, modular automation workflows, and task management.',
     fullDescription:
       'RATHIMA is an AI automation-focused assistant and workflow workspace created under IDEA BRIDGE. It combines conversational AI, voice interaction, voice-over script narration, voice-triggered task actions, and modular planning boards to help builders turn concepts into structured execution.',
-    logoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-14_at_7.56.43_PM__4__884dac98.jpeg',
+    logoUrl: '/assets/images/logo.jpeg',
     screenshots: [
-      '/assets/aistudio/WhatsApp_Image_2026-12-14_at_7.56.43_PM__4__884dac98.jpeg',
+      '/assets/images/logo.jpeg',
       '/assets/aistudio/WhatsApp_Image_2026-12-14_at_7.56.43_PM__3__474024ee.jpeg',
       '/assets/aistudio/WhatsApp_Image_2026-12-14_at_7.56.43_PM__5__5e416296.jpeg',
     ],
@@ -171,9 +171,9 @@ export const DEFAULT_FEATURED_PROJECTS_CONFIG: FeaturedProjectsConfig = {
       'An independent company-specific career preparation platform featuring structured Aptitude, Technical, and Interview rounds alongside an AI Preparation Agent.',
     fullDescription:
       'RANKHOLDER helps candidates prepare systematically for company-specific hiring workflows across Aptitude, Technical fundamentals, and HR/Interview rounds. Users choose a target company and job role, practice original AI-generated or admin-curated exercises with optional voice interaction, review detailed answer explanations, and track session progress.',
-    logoUrl: '/assets/aistudio/WhatsApp_Image_2026-12-14_at_8.08.36_PM__2__0d8143bd.jpeg',
+    logoUrl: '/assets/images/logo.jpeg',
     screenshots: [
-      '/assets/aistudio/WhatsApp_Image_2026-12-14_at_8.08.36_PM__2__0d8143bd.jpeg',
+      '/assets/images/logo.jpeg',
       '/assets/aistudio/WhatsApp_Image_2026-12-14_at_8.08.36_PM__1__0b63cd5b.jpeg',
       '/assets/aistudio/WhatsApp_Image_2026-12-14_at_8.08.36_PM_65dff80e.jpeg',
     ],

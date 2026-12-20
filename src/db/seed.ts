@@ -1,5 +1,5 @@
 import { db } from './index.ts';
-import { aptitudeQuestions, opportunityCategories, services, siteSettings } from './schema.ts';
+import { aptitudeQuestions, opportunityCategories, services, siteSettings, showcaseProjects, communityPosts, portfolioProjects, opportunities, videos } from './schema.ts';
 import { eq, notInArray } from 'drizzle-orm';
 import {
   DEFAULT_AI_AGENT_SETTINGS,
@@ -7,6 +7,8 @@ import {
   DEFAULT_FOUNDER_PUBLIC_PROFILE,
   DEFAULT_HOMEPAGE_CONFIG,
   DEFAULT_SITE_CONFIG,
+  DEFAULT_CATEGORIES,
+  DEFAULT_STUDENT_OPPORTUNITIES,
 } from '../lib/defaults.ts';
 
 export {
@@ -15,7 +17,11 @@ export {
   DEFAULT_FOUNDER_PUBLIC_PROFILE,
   DEFAULT_HOMEPAGE_CONFIG,
   DEFAULT_SITE_CONFIG,
+  DEFAULT_CATEGORIES,
+  DEFAULT_STUDENT_OPPORTUNITIES,
 };
+
+export { ensureBaselineSeed };
 
 let hasSeededInProcess = false;
 
@@ -28,72 +34,63 @@ export const DEFAULT_CATEGORIES = [
   { slug: 'educational-updates', name: 'Educational Updates', description: 'Scholarships, certifications, and curated academic updates.', sortOrder: 6 },
 ];
 
-export const DEFAULT_SERVICES = [
+export const DEFAULT_STUDENT_OPPORTUNITIES = [
   {
-    slug: 'project-development',
-    title: 'Project Development',
-    description: 'End-to-end engineering for academic capstones, software prototypes, automation tools, and full-stack technical builds with documentation.',
-    basePriceInr: 1200,
-    eligibleForFreeFirst: true,
-    deliverables: ['Complete source code & architecture', 'Database & API integration', 'Testing & walkthrough guide', 'Deployment-ready handover'],
-    sortOrder: 1,
-    isActive: true,
+    slug: 'internship-program',
+    title: 'Software Development Internship',
+    organizationName: 'IDEA BRIDGE',
+    organizationLogo: '/assets/images/logo.jpeg',
+    categoryId: 2,
+    categorySlug: 'student-opportunities',
+    shortDescription: 'Summer internship for software development and web application building',
+    overview: 'Work alongside our development team on real client projects, learning modern web technologies and best practices',
+    eligibility: 'Currently enrolled student with basic knowledge of HTML/CSS/JS',
+    qualification: 'Student status verification required',
+    requiredSkills: 'HTML, CSS, basic JavaScript',
+    applicationProcess: 'Submit portfolio and statement of interest',
+    documentsRequired: 'Student ID proof',
+    location: 'Remote / On-site (Tamil Nadu, India)',
+    applicationMode: 'Online',
+    openingDate: new Date().toISOString().split('T')[0],
+    deadline: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+    officialApplicationUrl: '/',
+    officialSourceUrl: '/',
+    lastVerifiedDate: new Date().toISOString().split('T')[0],
+    status: 'Open',
+    publicationStatus: 'Published',
+    isFeatured: true,
   },
   {
-    slug: 'website-development',
-    title: 'Website Development',
-    description: 'Clean, responsive, multi-page websites tailored for students, educators, startups, and growing organizations.',
-    basePriceInr: 900,
-    eligibleForFreeFirst: true,
-    deliverables: ['Responsive desktop & mobile layout', 'Structured multi-page architecture', 'SEO metadata & sitemap setup', 'Contact & inquiry forms'],
-    sortOrder: 2,
-    isActive: true,
-  },
-  {
-    slug: 'portfolio-development',
-    title: 'Portfolio Development',
-    description: 'Editorial personal portfolios for developers, designers, and students to showcase projects, case studies, and LinkedIn work.',
-    basePriceInr: 600,
-    eligibleForFreeFirst: true,
-    deliverables: ['Personal story & project gallery', 'Interactive case study layout', 'Resume & LinkedIn integration', 'Fast static-ready deployment'],
-    sortOrder: 3,
-    isActive: true,
-  },
-  {
-    slug: 'ppt-presentation-creation',
-    title: 'PPT Presentation Creation',
-    description: 'Structured 8 to 16 slide presentations with concise headings, crisp bullet points, visual cues, and reference alignment.',
-    basePriceInr: 350,
-    eligibleForFreeFirst: true,
-    deliverables: ['Strictly 8–16 well-paced slides', 'Short clear professional bullet points', 'Relevant diagram & image suggestions', 'Editable outline & presentation export'],
-    sortOrder: 4,
-    isActive: true,
-  },
-  {
-    slug: 'document-writing-creation',
-    title: 'Document Writing & Creation',
-    description: 'Polished project reports, technical documentation, SRS briefs, resumes, and structured academic or business documents.',
-    basePriceInr: 350,
-    eligibleForFreeFirst: true,
-    deliverables: ['Clean typography & section hierarchy', 'Executive summary & diagrams', 'Academic or client-ready formatting', 'Revision & handover support'],
-    sortOrder: 5,
-    isActive: true,
-  },
-  {
-    slug: 'custom-website-development',
-    title: 'Custom Website Development / Build My Website',
-    description: 'Tailored full-stack web applications and guided Build My Website creation with custom workflows, dashboards, and dedicated launch support.',
-    basePriceInr: 1500,
-    eligibleForFreeFirst: true,
-    deliverables: ['Custom frontend & backend APIs', 'Database & role-based admin panels', 'Guided requirement scoping', '3-milestone plan on repeat builds'],
-    sortOrder: 6,
-    isActive: true,
+    slug: 'fellowship-program',
+    title: 'AI/ML Fellowship',
+    organizationName: 'IDEA BRIDGE',
+    organizationLogo: '/assets/images/logo.jpeg',
+    categoryId: 2,
+    categorySlug: 'student-opportunities',
+    shortDescription: 'Fellowship focused on AI automation and workflow development',
+    overview: 'Research and develop AI automation workflows, voice interaction systems, and modular task execution under IDEA BRIDGE',
+    eligibility: 'Currently enrolled student in CS/IT with interest in AI/ML',
+    qualification: 'Student status and basic AI/ML knowledge',
+    requiredSkills: 'React, TypeScript, basic AI concepts',
+    applicationProcess: 'Submit research proposal and portfolio',
+    documentsRequired: 'Student ID, research proposal',
+    location: 'Remote',
+    applicationMode: 'Online',
+    openingDate: new Date().toISOString().split('T')[0],
+    deadline: new Date(Date.now() + 45 * 86400000).toISOString().split('T')[0],
+    officialApplicationUrl: '/',
+    officialSourceUrl: '/',
+    lastVerifiedDate: new Date().toISOString().split('T')[0],
+    status: 'Open',
+    publicationStatus: 'Published',
+    isFeatured: false,
   },
 ];
 
 export async function ensureBaselineSeed(): Promise<void> {
   if (hasSeededInProcess) return;
   try {
+    // Seed opportunity categories
     for (const cat of DEFAULT_CATEGORIES) {
       await db
         .insert(opportunityCategories)
@@ -227,37 +224,213 @@ export async function ensureBaselineSeed(): Promise<void> {
       }
     }
 
-    const existingAptitude = await db.select({ id: aptitudeQuestions.id }).from(aptitudeQuestions).limit(1);
-    if (existingAptitude.length === 0) {
-      await db.insert(aptitudeQuestions).values([
+    // Seed student opportunities
+    const existingStudentOpp = await db.select({ id: opportunities.id }).from(opportunities).limit(1);
+    if (existingStudentOpp.length === 0) {
+      await db.insert(opportunities).values([
         {
-          companyName: 'General',
-          topic: 'Quantitative Aptitude',
-          difficulty: 'Medium',
-          questionText:
-            'A software build team completes 40% of a sprint in 4 days with 6 engineers working at equal pace. At the same rate per engineer, how many total days will 4 engineers take to complete the entire sprint from start to finish?',
-          options: ['12 days', '15 days', '16 days', '18 days'],
-          correctOptionIndex: 1,
-          explanation:
-            '6 engineers do 40% (0.4) in 4 days -> 24 engineer-days for 40%, so full sprint = 24 / 0.4 = 60 engineer-days. With 4 engineers: 60 / 4 = 15 days.',
-          isActive: true,
+          slug: 'internship-program',
+          title: 'Software Development Internship',
+          organizationName: 'IDEA BRIDGE',
+          organizationLogo: '/assets/images/logo.jpeg',
+          categorySlug: 'student-opportunities',
+          shortDescription: 'Summer internship for software development and web application building',
+          overview: 'Work alongside our development team on real client projects, learning modern web technologies and best practices',
+          eligibility: 'Currently enrolled student with basic knowledge of HTML/CSS/JS',
+          qualification: 'Student status verification required',
+          requiredSkills: 'HTML, CSS, basic JavaScript',
+          applicationProcess: 'Submit portfolio and statement of interest',
+          documentsRequired: 'Student ID proof',
+          location: 'Remote / On-site (Tamil Nadu, India)',
+          applicationMode: 'Online',
+          openingDate: new Date().toISOString().split('T')[0],
+          deadline: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+          publicationStatus: 'Published',
+          status: 'Open',
+          isFeatured: true,
         },
         {
-          companyName: 'General',
-          topic: 'Logical Reasoning',
-          difficulty: 'Medium',
-          questionText:
-            'In a server cluster, Service A depends on Service B, and Service C starts only after Service A passes health checks. If Service B fails to boot, which statement must be true?',
-          options: [
-            'Service C runs normally in isolation',
-            'Service A starts but Service C stalls',
-            'Neither Service A nor Service C reaches healthy completion',
-            'Service B restarts automatically from Service C',
-          ],
-          correctOptionIndex: 2,
-          explanation:
-            'Because A depends on B and C requires A to pass health checks, a failure in B prevents A from completing, which prevents C from starting.',
-          isActive: true,
+          slug: 'fellowship-program',
+          title: 'AI/ML Fellowship',
+          organizationName: 'IDEA BRIDGE',
+          organizationLogo: '/assets/images/logo.jpeg',
+          categorySlug: 'student-opportunities',
+          shortDescription: 'Fellowship focused on AI automation and workflow development',
+          overview: 'Research and develop AI automation workflows, voice interaction systems, and modular task execution under IDEA BRIDGE',
+          eligibility: 'Currently enrolled student in CS/IT with interest in AI/ML',
+          qualification: 'Student status and basic AI/ML knowledge',
+          requiredSkills: 'React, TypeScript, basic AI concepts',
+          applicationProcess: 'Submit research proposal and portfolio',
+          documentsRequired: 'Student ID, research proposal',
+          location: 'Remote',
+          applicationMode: 'Online',
+          openingDate: new Date().toISOString().split('T')[0],
+          deadline: new Date(Date.now() + 45 * 86400000).toISOString().split('T')[0],
+          publicationStatus: 'Published',
+          status: 'Open',
+          isFeatured: false,
+        },
+      ]);
+    }
+
+    // Seed showcase projects (student/customer projects)
+    const existingShowcase = await db.select({ id: showcaseProjects.id }).from(showcaseProjects).limit(1);
+    if (existingShowcase.length === 0) {
+      await db.insert(showcaseProjects).values([
+        {
+          slug: 'rathima',
+          title: 'RATHIMA',
+          category: 'AI Automation',
+          displayName: 'RATHIMA',
+          isAnonymous: false,
+          institutionName: 'IDEA BRIDGE',
+          authorSub: 'admin',
+          linkedinUrl: '',
+          githubUrl: '',
+          demoUrl: 'https://radhima-idea-bridge-argent-inb4.vercel.app/',
+          summary: 'Voice-enabled AI automation workspace supporting conversational planning, voice-over narration, and modular task execution under IDEA BRIDGE',
+          documentation: '',
+          documentationFiles: [],
+          screenshots: ['/assets/aistudio/WhatsApp_Image_2026-12-14_at_7.56.43_PM__4__884dac98.jpeg'],
+          moderationStatus: 'Approved',
+          sheetsSyncStatus: 'Pending',
+          adminNotes: 'Featured AI automation project',
+          createdAt: new Date().toISOString(),
+        },
+        {
+          slug: 'rankholder',
+          title: 'RANKHOLDER',
+          category: 'Career Preparation',
+          displayName: 'RANKHOLDER',
+          isAnonymous: false,
+          institutionName: 'IDEA BRIDGE',
+          authorSub: 'admin',
+          linkedinUrl: '',
+          githubUrl: '',
+          demoUrl: 'https://placement-qjmu.onrender.com/',
+          summary: 'Company-specific preparation system covering Quantitative Aptitude, Technical topics, and live Interview simulation with transcript review',
+          documentation: '',
+          documentationFiles: [],
+          screenshots: ['/assets/aistudio/WhatsApp_Image_2026-12-14_at_8.08.36_PM__2__0d8143bd.jpeg'],
+          moderationStatus: 'Approved',
+          sheetsSyncStatus: 'Pending',
+          adminNotes: 'Career preparation platform',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    }
+
+    // Seed community posts
+    const existingCommunity = await db.select({ id: communityPosts.id }).from(communityPosts).limit(1);
+    if (existingCommunity.length === 0) {
+      await db.insert(communityPosts).values([
+        {
+          id: 1,
+          authorSub: 'admin',
+          authorName: 'IDEA BRIDGE Team',
+          authorAvatar: '/assets/images/logo.jpeg',
+          authorHeadline: 'IDEA BRIDGE Developer',
+          category: 'Achievement',
+          content: 'IDEA BRIDGE platform launched with full suite of digital services for students and creators. First eligible project FREE (₹0) access policy implemented.',
+          imageUrl: '/assets/images/logo.jpeg',
+          shareCount: 0,
+          likeCount: 0,
+          likedByMe: false,
+          moderationStatus: 'Active',
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: 2,
+          authorSub: 'admin',
+          authorName: 'IDEA BRIDGE Team',
+          authorAvatar: '/assets/images/logo.jpeg',
+          authorHeadline: 'IDEA BRIDGE Developer',
+          category: 'Project Update',
+          content: 'RATHIMA and RANKHOLDER platforms now live and accessible to all creators. Voice AI continuous mode enabled.',
+          imageUrl: '/assets/images/logo.jpeg',
+          shareCount: 0,
+          likeCount: 0,
+          likedByMe: false,
+          moderationStatus: 'Active',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    }
+
+    // Seed portfolio projects
+    const existingPortfolio = await db.select({ id: portfolioProjects.id }).from(portfolioProjects).limit(1);
+    if (existingPortfolio.length === 0) {
+      await db.insert(portfolioProjects).values([
+        {
+          slug: 'student-portfolio-1',
+          title: 'Student Portfolio Website',
+          category: 'Portfolio Website',
+          clientName: 'Student Developer',
+          summary: 'Personal portfolio website showcasing academic projects and industry experience',
+          liveUrl: 'https://example-student-portfolio.vercel.app/',
+          demoUrl: 'https://example-student-portfolio.vercel.app/',
+          imageUrl: '/assets/images/logo.jpeg',
+          techStack: 'React, TypeScript, Tailwind CSS',
+          deliveryYear: '2024',
+          isPublished: true,
+        },
+        {
+          slug: 'student-portfolio-2',
+          title: 'Capstone Project - AI Chatbot',
+          category: 'AI Platform',
+          clientName: 'Computer Science Student',
+          summary: 'AI-powered chatbot for student queries and course assistance',
+          liveUrl: 'https://example-ai-chatbot.vercel.app/',
+          demoUrl: 'https://example-ai-chatbot.vercel.app/',
+          imageUrl: '/assets/images/logo.jpeg',
+          techStack: 'React, Node.js, Python, Gemini AI',
+          deliveryYear: '2024',
+          isPublished: true,
+        },
+      ]);
+    }
+
+    // Seed video tutorials
+    const existingVideos = await db.select({ id: videos.id }).from(videos).limit(1);
+    if (existingVideos.length === 0) {
+      await db.insert(videos).values([
+        {
+          slug: 'tutorial-react-basics',
+          title: 'React Basics for Beginners',
+          youtubeUrl: 'https://www.youtube.com/watch?v=tutorial-react',
+          videoFileUrl: '',
+          description: 'Introduction to React components, props, and state management',
+          category: 'Website Development Tutorials',
+          duration: '15:30',
+          thumbnailUrl: '/assets/images/logo.jpeg',
+          opportunityId: null,
+          authorSub: 'admin',
+          authorName: 'IDEA BRIDGE',
+          authorAvatar: '/assets/images/logo.jpeg',
+          authorLinkedinUrl: '',
+          shareCount: 0,
+          publishedDate: new Date().toISOString().split('T')[0],
+          publicationStatus: 'Published',
+          isFeatured: true,
+        },
+        {
+          slug: 'tutorial-node-basics',
+          title: 'Node.js and Express API',
+          youtubeUrl: 'https://www.youtube.com/watch?v=tutorial-node',
+          videoFileUrl: '',
+          description: 'Building REST APIs with Node.js and Express framework',
+          category: 'Website Development Tutorials',
+          duration: '20:45',
+          thumbnailUrl: '/assets/images/logo.jpeg',
+          opportunityId: null,
+          authorSub: 'admin',
+          authorName: 'IDEA BRIDGE',
+          authorAvatar: '/assets/images/logo.jpeg',
+          authorLinkedinUrl: '',
+          shareCount: 0,
+          publishedDate: new Date().toISOString().split('T')[0],
+          publicationStatus: 'Published',
+          isFeatured: false,
         },
       ]);
     }

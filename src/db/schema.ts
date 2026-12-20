@@ -464,6 +464,62 @@ export const communityPostComments = pgTable('community_post_comments', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const customerOrders = pgTable('customer_orders', {
+  id: serial('id').primaryKey(),
+  inquiryCode: text('inquiry_code').notNull().unique(),
+  linkedinSub: text('linkedin_sub').notNull(),
+  normalizedLinkedinUrl: text('normalized_linkedin_url').notNull().default(''),
+  normalizedEmail: text('normalized_email').notNull().default(''),
+  normalizedPhone: text('normalized_phone').notNull().default(''),
+  serviceCategory: text('service_category').notNull().default('Website Development'),
+  orderNumber: integer('order_number').notNull().default(1),
+  isFreeOrder: boolean('is_free_order').notNull().default(true),
+  priceInr: integer('price_inr').notNull().default(0),
+  status: text('status').notNull().default('Active'), // 'Active' | 'Completed' | 'Cancelled'
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const customerProjects = pgTable('customer_projects', {
+  id: serial('id').primaryKey(),
+  linkedinSub: text('linkedin_sub').notNull(),
+  title: text('title').notNull(),
+  category: text('category').notNull().default('Web Application'),
+  status: text('status').notNull().default('Pending'), // 'Pending' | 'In Progress' | 'Review' | 'Completed' | 'Cancelled'
+  progress: integer('progress').notNull().default(0), // 0-100
+  milestone: text('milestone').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const customerNotifications = pgTable('customer_notifications', {
+  id: serial('id').primaryKey(),
+  linkedinSub: text('linkedin_sub').notNull(),
+  title: text('title').notNull(),
+  message: text('message').notNull(),
+  read: boolean('read').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const opportunities = pgTable('opportunities', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  category: text('category').notNull().default('Internship'), // 'Internship' | 'Scholarship' | 'Hackathon' | 'Competition' | 'Workshop' | 'Free Certification'
+  source: text('source').notNull().default(''), // Company name or organization
+  logoUrl: text('logo_url').notNull().default(''),
+  applyUrl: text('apply_url').notNull().default(''),
+  eligibility: text('eligibility').notNull().default(''),
+  benefits: text('benefits').notNull().default(''),
+  deadline: text('deadline').notNull().default(''),
+  location: text('location').notNull().default(''),
+  views: integer('views').notNull().default(0),
+  isExpired: boolean('is_expired').notNull().default(false),
+  savedBy: jsonb('saved_by').$type<string[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const aptitudeQuestions = pgTable('aptitude_questions', {
   id: serial('id').primaryKey(),
   companyName: text('company_name').notNull().default('General'),

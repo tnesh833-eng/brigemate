@@ -101,12 +101,13 @@ export const LinkedInAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setSetupGuide({
           message:
             data.message ||
-            'LinkedIn sign-in is currently unavailable while credentials are being configured by the administrator.',
+            'LinkedIn sign-in is currently unavailable. Continue without LinkedIn to use all IdeaBridge features.',
           redirectUris: data.redirectUris || {
             dev: 'https://ais-dev-hndlf7owxjtl3u5i7xunvt-731965770015.asia-northeast1.run.app/auth/callback',
             shared: 'https://ais-pre-hndlf7owxjtl3u5i7xunvt-731965770015.asia-northeast1.run.app/auth/callback',
           },
         });
+        // oauthConfigured remains false - app works without LinkedIn
         return;
       }
 
@@ -127,7 +128,8 @@ export const LinkedInAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
       popupRef.current = popup;
     } catch {
-      setAuthError('Unable to initiate LinkedIn sign-in right now.');
+      setAuthError('Unable to initiate LinkedIn sign-in right now. Continue without LinkedIn.');
+      // Don't set oauthConfigured to true on error - let user try again
     }
   }, []);
 

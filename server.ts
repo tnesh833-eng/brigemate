@@ -260,6 +260,453 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         return;
       }
     }
+  });
+});
+
+// Multiple image upload endpoint
+app.post('/api/uploads/multiple', (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`upload:${ip}_multiple`, 20, 60_000)) {
+    res.status(429).json({ error: 'Too many uploads. Please wait a minute.' });
+    return;
+  }
+
+  if (!req.files || req.files.length === 0) {
+    res.status(400).json({ error: 'No files selected for upload.' });
+    return;
+  }
+
+  const uploadedUrls: string[] = [];
+  const errors: string[] = [];
+
+  // Process up to 4 images (project screenshot limit)
+  const files = req.files as Express.Multer.File[];
+  const maxFiles = 4;
+
+  for (let i = 0; i < Math.min(files.length, maxFiles); i++) {
+    const file = files[i];
+    const ext = path.extname(file.originalname || '').toLowerCase();
+
+    // Reject .env files
+    if (ext === '.env') {
+      fs.unlink(file.path, () => {});
+      errors.push('Environment file (.env) is not allowed for upload.');
+      continue;
+    }
+
+    // Check file content for credential patterns
+    const fileContent = String(file.buffer ?? '');
+    const credentialPatterns = [
+      /[Aa][Pp][Ii]?[. ]?[Kk][Ee][Yy].*[:=][^\s]+/g,
+      /[Tt][Oo][KK][Ee][Nn].*[:=][^\s]+/g,
+      /[Ss][Ee][Cc][Rr][Ee][Tt].*[:=][^\s]+/g,
+      /[Dd][Ee][Vv][].*[:=][^\s]+/g,
+    ];
+    let hasCredentials = false;
+    for (const pattern of credentialPatterns) {
+      if (pattern.test(fileContent)) {
+        fs.unlink(file.path, () => {});
+        hasCredentials = true;
+        break;
+      }
+    }
+    if (hasCredentials) {
+      fs.unlink(file.path, () => {});
+      errors.push('File contains sensitive credentials and cannot be uploaded.');
+      continue;
+    }
+
+    const isImage = ALLOWED_IMAGE_EXT.has(ext) || /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '');
+    const maxBytes = isImage ? 2 * 1024 * 1024 : 15 * 1024 * 1024;
+
+    if (file.size > maxBytes) {
+      fs.unlink(file.path, () => {});
+      errors.push(isImage ? 'Image is too large. Please upload an image under 2MB.' : 'File exceeds allowed size limit.');
+      continue;
+    }
+
+    if (isImage) {
+      try {
+        const buf = fs.readFileSync(file.path);
+        fs.unlink(file.path, () => {});
+        const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
+          ? file.mimetype
+          : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        uploadedUrls.push(dataUrl);
+      } catch {
+        errors.push('Unable to process uploaded image.');
+      }
+    } else {
+      errors.push('Unsupported file format. Upload PNG/JPG/WEBP images only.');
+    }
+  }
+
+  if (uploadedUrls.length === 0 && errors.length > 0) {
+    res.status(400).json({ error: errors.join(', ') });
+    return;
+  }
+
+  res.status(201).json({
+    urls: uploadedUrls,
+    errors,
+  });
+});
+
+// Project CRUD and social endpoints
+
+// Get featured/projects by category
+app.get('/api/showcase', async (req: Request, res: Response) => {
+  try {
+    const viewer = await getLinkedInUserFromRequest(req);
+    const category = req.query.category?.toString();
+    const search = req.query.search?.toString();
+    const status = req.query.moderationStatus?.toString();
+
+    const conditions: any[] = [eq(showcaseProjects.moderationStatus, 'Approved')];
+
+    if (category) {
+      conditions.push(eq(showcaseProjects.category, category));
+    }
+    if (search) {
+      conditions.push(ilike(showcaseProjects.title, `%${search}%`));
+    }
+    if (status) {
+      conditions.push(eq(showcaseProjects.moderationStatus, status));
+    }
+
+    const items = await db
+      .select()
+      .from(showcaseProjects)
+      .where(and(...conditions))
+      .orderBy(desc(showcaseProjects.createdAt))
+      .limit(50);
+
+    const total = await db
+      .select({ count: sql`count(*)::int` })
+      .from(showcaseProjects)
+      .where(and(...conditions));
+
+    // Increment view count for each project
+    for (const proj of items) {
+      await db
+        .update(showcaseProjects)
+        .set({ viewCount: sql`viewCount + 1` })
+        .where(eq(showcaseProjects.id, proj.id));
+    }
+
+    res.json({ items, total: total[0]?.count ?? 0 });
+  } catch (error) {
+    console.error('Showcase fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load project showcase.' });
+  }
+});
+
+// Get single project by ID
+app.get('/api/showcase/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const project = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (project.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const proj = project[0];
+
+    // Increment view count
+    await db
+      .update(showcaseProjects)
+      .set({ viewCount: sql`viewCount + 1` })
+      .where(eq(showcaseProjects.id, proj.id));
+
+    res.json({ project: proj });
+  } catch (error) {
+    console.error('Project detail fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load project details.' });
+  }
+});
+
+// Edit project (authorised owner only)
+app.put('/api/showcase/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
+    const proj = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (proj.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    // Check ownership or admin
+    const isOwner = proj[0].authorSub === viewer?.linkedinSub;
+    const isAdmin = viewer?.role === 'admin';
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ error: 'Unauthorized. Only the project owner or admin can edit.' });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const termsAccepted = Boolean(b.termsAccepted);
+    const riskAccepted = Boolean(b.riskAccepted);
+
+    const updated = await db
+      .update(showcaseProjects)
+      .set({
+        title: String(b.title ?? proj[0].title).trim(),
+        category: String(b.category ?? proj[0].category).trim(),
+        technologiesUsed: String(b.technologiesUsed ?? proj[0].technologiesUsed).trim(),
+        summary: String(b.summary ?? proj[0].summary).trim(),
+        documentation: String(b.documentation ?? proj[0].documentation).trim(),
+        termsAccepted,
+        riskAccepted,
+        updatedAt: new Date(),
+      })
+      .where(eq(showcaseProjects.id, Number(id)))
+      .returning();
+
+    res.json({ project: updated[0] });
+  } catch (error) {
+    console.error('Project edit failed:', error);
+    res.status(500).json({ error: 'Unable to edit project.' });
+  }
+});
+
+// Delete project (authorised owner only)
+app.delete('/api/showcase/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
+    const proj = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (proj.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    // Check ownership or admin
+    const isOwner = proj[0].authorSub === viewer?.linkedinSub;
+    const isAdmin = viewer?.role === 'admin';
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ error: 'Unauthorized. Only the project owner or admin can delete.' });
+      return;
+    }
+
+    await db
+      .delete(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)));
+
+    res.json({ success: true, message: 'Project deleted successfully.' });
+  } catch (error) {
+    console.error('Project delete failed:', error);
+    res.status(500).json({ error: 'Unable to delete project.' });
+  }
+});
+
+// Like a project
+app.post('/api/showcase/:id/like', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
+    const proj = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (proj.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    // Toggle like
+    const alreadyLiked = proj[0].likedBy?.includes(viewer?.linkedinSub || '');
+    let liked = false;
+
+    if (alreadyLiked) {
+      // Unlike
+      await db
+        .update(showcaseProjects)
+        .set({ likedBy: proj[0].likedBy?.filter((s: string) => s !== viewer?.linkedinSub) || [] })
+        .where(eq(showcaseProjects.id, Number(id)));
+      liked = false;
+    } else {
+      // Like
+      const likedBy = proj[0].likedBy ? [...proj[0].likedBy, viewer?.linkedinSub || ''] : [viewer?.linkedinSub || ''];
+      await db
+        .update(showcaseProjects)
+        .set({ likedBy })
+        .where(eq(showcaseProjects.id, Number(id)));
+      liked = true;
+    }
+
+    res.json({ liked });
+  } catch (error) {
+    console.error('Project like failed:', error);
+    res.status(500).json({ error: 'Unable to like project.' });
+  }
+});
+
+// Add comment to project
+app.post('/api/showcase/:id/comment', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
+    const content = String(req.body?.content ?? '').trim();
+
+    if (!content) {
+      res.status(400).json({ error: 'Comment content is required.' });
+      return;
+    }
+
+    const proj = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (proj.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const comments = proj[0].comments || [];
+    comments.push({
+      id: Date.now().toString(),
+      authorSub: viewer?.linkedinSub || '',
+      authorName: viewer?.fullName || 'Anonymous',
+      content,
+      createdAt: new Date().toISOString(),
+    });
+
+    await db
+      .update(showcaseProjects)
+      .set({ comments })
+      .where(eq(showcaseProjects.id, Number(id)));
+
+    res.json({ comment: comments[comments.length - 1] });
+  } catch (error) {
+    console.error('Project comment failed:', error);
+    res.status(500).json({ error: 'Unable to add comment.' });
+  }
+});
+
+// Report project
+app.post('/api/showcase/:id/report', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
+    const reason = String(req.body?.reason ?? '').trim() || 'Inappropriate content';
+
+    const proj = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, Number(id)))
+      .limit(1);
+
+    if (proj.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    // Add moderation note
+    const adminNotes = proj[0].adminNotes ? `${proj[0].adminNotes}\n${new Date().toISOString()} - Report by ${viewer?.email || 'anonymous'}: ${reason}` : `${new Date().toISOString()} - Report by ${viewer?.email || 'anonymous'}: ${reason}`;
+
+    await db
+      .update(showcaseProjects)
+      .set({ adminNotes, moderationStatus: 'PendingReview' })
+      .where(eq(showcaseProjects.id, Number(id)));
+
+    res.json({ success: true, message: 'Project reported for review.' });
+  } catch (error) {
+    console.error('Project report failed:', error);
+    res.status(500).json({ error: 'Unable to report project.' });
+  }
+});
+
+// Search projects with filters
+app.get('/api/showcase/search', async (req: Request, res: Response) => {
+  try {
+    const category = req.query.category?.toString();
+    const search = req.query.q?.toString();
+    const minViews = req.query.minViews ? Number(req.query.minViews) : undefined;
+    const maxViews = req.query.maxViews ? Number(req.query.maxViews) : undefined;
+
+    const conditions: any[] = [eq(showcaseProjects.moderationStatus, 'Approved')];
+
+    if (category) {
+      conditions.push(eq(showcaseProjects.category, category));
+    }
+    if (search) {
+      conditions.push(ilike(showcaseProjects.title, `%${search}%`));
+    }
+    if (minViews !== undefined) {
+      conditions.push(sql`showcaseProjects.viewCount >= ${minViews}`);
+    }
+    if (maxViews !== undefined) {
+      conditions.push(sql`showcaseProjects.viewCount <= ${maxViews}`);
+    }
+
+    const items = await db
+      .select()
+      .from(showcaseProjects)
+      .where(and(...conditions))
+      .orderBy(desc(showcaseProjects.viewCount))
+      .limit(50);
+
+    const total = await db
+      .select({ count: sql`count(*)::int` })
+      .from(showcaseProjects)
+      .where(and(...conditions));
+
+    res.json({ items, total: total[0]?.count ?? 0 });
+  } catch (error) {
+    console.error('Project search failed:', error);
+    res.status(500).json({ error: 'Unable to search projects.' });
+  }
+});
+
+// Get trending projects
+app.get('/api/showcase/trending', async (req: Request, res: Response) => {
+  try {
+    const timeFilter = req.query.days ? Number(req.query.days) : 7; // default 7 days
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - timeFilter);
+
+    const items = await db
+      .select()
+      .from(showcaseProjects)
+      .where(and(
+        eq(showcaseProjects.moderationStatus, 'Approved'),
+        sql`showcaseProjects.viewCount > 0`,
+        sql`showcaseProjects.createdAt >= ${cutoffDate.toISOString()}`
+      ))
+      .orderBy(desc(showcaseProjects.viewCount))
+      .limit(10);
+
+    res.json({ items });
+  } catch (error) {
+    console.error('Trending projects fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load trending projects.' });
+  }
+});
+
 
     res.status(201).json({
       url: `/uploads/${file.filename}`,
@@ -1224,6 +1671,262 @@ app.delete('/api/videos/:id', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Delete video failed:', error);
     res.status(500).json({ error: 'Unable to delete video.' });
+  }
+});
+
+// Customer Orders API endpoints
+
+// Get all orders for logged-in user
+app.get('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const orders = await db
+      .select()
+      .from(customerOrders)
+      .where(eq(customerOrders.linkedinSub, user.linkedinSub))
+      .orderBy(desc(customerOrders.createdAt));
+    res.json({ orders });
+  } catch (error) {
+    console.error('Fetch orders failed:', error);
+    res.status(500).json({ error: 'Unable to load orders.' });
+  }
+});
+
+// Create new order
+app.post('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const b = req.body ?? {};
+    const serviceCategory = String(b.serviceCategory ?? '').trim() || 'Website Development';
+    const priceInr = Number(b.priceInr) || 0;
+    const isFreeOrder = Boolean(b.isFreeOrder);
+    
+    const inquiryCode = `ORD-${Date.now().toString(36).toUpperCase().slice(0, 6)}`;
+    
+    const [inserted] = await db
+      .insert(customerOrders)
+      .values({
+        linkedinSub: user.linkedinSub,
+        normalizedLinkedinUrl: user.linkedinProfileUrl,
+        normalizedEmail: user.email?.toLowerCase() || '',
+        normalizedPhone: user.phone || '',
+        serviceCategory,
+        orderNumber: 1,
+        isFreeOrder,
+        priceInr,
+        status: isFreeOrder ? 'Active' : 'Pending',
+        createdAt: new Date(),
+      })
+      .returning();
+
+    res.json({ order: inserted[0], submissionCode: inquiryCode });
+  } catch (error) {
+    console.error('Create order failed:', error);
+    res.status(500).json({ error: 'Unable to create order.' });
+  }
+});
+
+// Get single order by ID
+app.get('/api/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const order = await db
+      .select()
+      .from(customerOrders)
+      .where(and(eq(customerOrders.id, Number(id)), eq(customerOrders.linkedinSub, user.linkedinSub)))
+      .limit(1);
+    
+    if (order.length === 0) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    
+    res.json({ order: order[0] });
+  } catch (error) {
+    console.error('Fetch order failed:', error);
+    res.status(500).json({ error: 'Unable to load order.' });
+  }
+});
+
+// Update order status
+app.put('/api/orders/:id/status', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const b = req.body ?? {};
+    const newStatus: 'Active' | 'Completed' | 'Cancelled' = String(b.status ?? 'Active').trim() as any;
+    
+    // Check ownership or admin
+    const existing = await db
+      .select()
+      .from(customerOrders)
+      .where(eq(customerOrders.id, Number(id)))
+      .limit(1);
+    
+    if (existing.length === 0) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    
+    const isOwner = existing[0].linkedinSub === user.linkedinSub;
+    const isAdmin = user.role === 'admin';
+    
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ error: 'Unauthorized.' });
+      return;
+    }
+    
+    await db
+      .update(customerOrders)
+      .set({ status: newStatus, updatedAt: new Date() })
+      .where(eq(customerOrders.id, Number(id)));
+    
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Update order status failed:', error);
+    res.status(500).json({ error: 'Unable to update order status.' });
+  }
+});
+
+// Project milestones API endpoints
+
+// Get all projects for logged-in user
+app.get('/api/projects', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const projects = await db
+      .select()
+      .from(customerProjects)
+      .where(eq(customerProjects.linkedinSub, user.linkedinSub))
+      .orderBy(desc(customerProjects.createdAt));
+    res.json({ projects });
+  } catch (error) {
+    console.error('Fetch projects failed:', error);
+    res.status(500).json({ error: 'Unable to load projects.' });
+  }
+});
+
+// Create new project
+app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const b = req.body ?? {};
+    const title = String(b.title ?? '').trim();
+    const category = String(b.category ?? 'Web Application').trim();
+    
+    if (!title) {
+      res.status(400).json({ error: 'Project title is required.' });
+      return;
+    }
+    
+    const [inserted] = await db
+      .insert(customerProjects)
+      .values({
+        linkedinSub: user.linkedinSub,
+        title,
+        category,
+        status: 'Pending',
+        progress: 0,
+        createdAt: new Date(),
+      })
+      .returning();
+
+    res.json({ project: inserted[0] });
+  } catch (error) {
+    console.error('Create project failed:', error);
+    res.status(500).json({ error: 'Unable to create project.' });
+  }
+});
+
+// Update project progress
+app.put('/api/projects/:id/progress', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const b = req.body ?? {};
+    const progress = Math.min(100, Math.max(0, Number(b.progress) || 0));
+    const milestone = String(b.milestone ?? '').trim() || undefined;
+    
+    // Check ownership
+    const existing = await db
+      .select()
+      .from(customerProjects)
+      .where(eq(customerProjects.id, Number(id)))
+      .limit(1);
+    
+    if (existing.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    
+    const isOwner = existing[0].linkedinSub === user.linkedinSub;
+    
+    if (!isOwner) {
+      res.status(403).json({ error: 'Unauthorized. Only the project owner can update progress.' });
+      return;
+    }
+    
+    await db
+      .update(customerProjects)
+      .set({ progress, milestone, updatedAt: new Date() })
+      .where(eq(customerProjects.id, Number(id)));
+    
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Update project progress failed:', error);
+    res.status(500).json({ error: 'Unable to update project progress.' });
+  }
+});
+
+// Notifications API endpoints
+
+// Get notifications for logged-in user
+app.get('/api/notifications', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    const notifications = await db
+      .select()
+      .from(customerNotifications)
+      .where(eq(customerNotifications.linkedinSub, user.linkedinSub))
+      .orderBy(desc(customerNotifications.createdAt));
+    res.json({ notifications, unreadCount: notifications.filter((n: any) => !n.read).length });
+  } catch (error) {
+    console.error('Fetch notifications failed:', error);
+    res.status(500).json({ error: 'Unable to load notifications.' });
+  }
+});
+
+// Mark notification as read
+app.put('/api/notifications/:id/read', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    
+    await db
+      .update(customerNotifications)
+      .set({ read: true })
+      .where(and(eq(customerNotifications.id, Number(id)), eq(customerNotifications.linkedinSub, user.linkedinSub)));
+    
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Mark notification read failed:', error);
+    res.status(500).json({ error: 'Unable to mark notification as read.' });
+  }
+});
+
+// Mark all notifications as read
+app.put('/api/notifications/read-all', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    await db
+      .update(customerNotifications)
+      .set({ read: true })
+      .where(eq(customerNotifications.linkedinSub, user.linkedinSub));
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Mark all notifications read failed:', error);
+    res.status(500).json({ error: 'Unable to mark all notifications as read.' });
   }
 });
 

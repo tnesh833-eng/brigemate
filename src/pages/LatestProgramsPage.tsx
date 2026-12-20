@@ -222,7 +222,7 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
 
             {connected && !user?.isAuthorizedPublisher && (
               <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-950">
-                Your LinkedIn account is connected, but posting to Latest Programs is restricted to authorized publishers. Contact the administrator or share updates on the Community Feed.
+                Your LinkedIn account is connected, but posting to Latest Opportunities is restricted to authorized publishers. Contact the administrator or share updates on the Community Feed.
               </div>
             )}
 

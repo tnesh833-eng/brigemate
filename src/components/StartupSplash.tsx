@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-const SPLASH_GIF_SRC = '/assets/aistudio/IdeaBridge_Logo_Formation_Animation__1__2230d358.gif';
+const SPLASH_GIF_SRC = '/assets/images/startup.gif';
 const SPLASH_DURATION_MS = 2160;
 const FADE_DURATION_MS = 350;
 

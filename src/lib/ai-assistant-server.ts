@@ -10,6 +10,7 @@ export interface AiCompletionOptions {
   messages: ChatMessagePayload[];
   temperature?: number;
   maxTokens?: number;
+  language?: 'en' | 'ta'; // English or Tamil
 }
 
 export interface AcademicPaper {

@@ -462,6 +462,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                     alt="Attachment preview"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   />
                   <button
                     type="button"
@@ -525,6 +526,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                               alt={post.authorName}
                               referrerPolicy="no-referrer"
                               className="w-11 h-11 rounded-full object-cover border border-[#CBD5E1]/30 shrink-0"
+                              onError={(e) => { e.currentTarget.style.display = 'none'; }}
                             />
                           ) : (
                             <div className="w-11 h-11 rounded-full bg-[#0F766E] text-white text-sm font-semibold flex items-center justify-center shrink-0">
@@ -639,6 +641,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                                 referrerPolicy="no-referrer"
                                 loading="lazy"
                                 className="w-full max-h-96 object-cover"
+                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
                               />
                             </div>
                           )}

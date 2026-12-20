@@ -21,9 +21,9 @@ interface HomePageProps {
   onBuildWebsite?: () => void;
 }
 
-const HERO_FALLBACK_IMG = '/src/assets/images/hero_bridge_studio_1797313573235.jpg';
-const SERVICES_CRAFT_IMG = '/src/assets/images/services_craft_desk_1797313574410.jpg';
-const BRIDGE_PAVILION_IMG = '/src/assets/images/bridge_architecture_pavilion_1797313574856.jpg';
+const HERO_FALLBACK_IMG = '/assets/images/hero.jpg';
+const SERVICES_CRAFT_IMG = '/assets/images/services.jpg';
+const BRIDGE_PAVILION_IMG = '/assets/images/showcase.jpg';
 
 const REVEAL_VIEWPORT = { once: true, amount: 0.15 } as const;
 
@@ -89,7 +89,7 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
 
   return (
     <div className="-mt-[84px]">
-      {/* 1. ATMOSPHERIC OBSIDIAN HERO — IDEA BRIDGE Identity */}
+      {/* 1. PREMIUM HERO SECTION — IDEA BRIDGE Identity */}
       <section className="hero-aurora relative overflow-hidden text-white pt-32 pb-20 lg:pt-36 lg:pb-24 min-h-[min(760px,96svh)] flex items-center">
         <div className="hero-bridge-grid absolute inset-0 pointer-events-none opacity-65" aria-hidden="true" />
 
@@ -138,13 +138,13 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
                 <span>{h.heroEyebrow}</span>
               </div>
 
-              <h1 className="font-display text-[clamp(2.35rem,5vw,4.15rem)] font-bold tracking-[-0.035em] leading-[1.06] text-white">
+              <h1 className="font-display font-semibold text-[clamp(2.25rem,4.5vw,3.5rem)] font-semibold tracking-[-0.02em] leading-[1.1] text-gray-100">
                 {h.heroTitleLine1}{' '}
-                <span className="text-[#2DD4BF]">{h.heroTitleHighlight}</span>{' '}
+                <span className="relative z-10 text-[var(--primary-accent)]">{h.heroTitleHighlight}</span>{' '}
                 {h.heroTitleLine2}
               </h1>
 
-              <p className="text-base sm:text-lg text-[#CBD5E1] max-w-2xl leading-relaxed">
+              <p className="text-sm text-gray-400 leading-relaxed">
                 {h.heroSubtitle}
               </p>
 
