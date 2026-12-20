@@ -1854,10 +1854,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                   {/* Quick Shortcut Chips */}
                   <div className="px-4 py-1.5 flex gap-1.5 overflow-x-auto text-[11px] bg-[#EEF3F8]/60 border-t border-[#DCE3EE] shrink-0">
                     {[
-                      'Explain React Server Components',
-                      'Generate Tailwind Navigation Bar',
-                      'How to structure Student Project Architecture',
-                      'Debug JavaScript Promise Error',
+                      'Create an image of a futuristic student workspace',
+                      'Write a React login page with validation',
+                      'Explain this code / debug my error',
+                      'Help me plan my final-year project',
                     ].map((chip) => (
                       <button
                         key={chip}
@@ -1886,7 +1886,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         type="text"
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
-                        placeholder={chatLang === 'ta' ? 'கேள்வி அல்லது குறியீட்டை கேட்கவும்...' : 'Ask technical question, generate code, or debug...'}
+                        placeholder={chatLang === 'ta' ? 'எதையும் கேளுங்கள்... குறியீடு, படம், ஆராய்ச்சி' : 'Ask anything... code, images, research, ideas'}
                         className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-xs sm:text-sm bg-[#F7F9FC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                       />
                       <button
