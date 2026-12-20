@@ -24,6 +24,9 @@ export function sanitizeLocalOrHttpUrl(input: string | undefined | null): string
   if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) {
     return trimmed;
   }
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
   return sanitizeHttpUrl(trimmed);
 }
 
