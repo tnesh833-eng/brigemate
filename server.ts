@@ -310,7 +310,9 @@ app.post('/api/uploads', (req: Request, res: Response) => {
           ? file.mimetype
           : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
 
-        if (isSupabaseStorageConfigured()) {
+        const storageConfigured = isSupabaseStorageConfigured();
+        let storageFallbackReason: string | undefined;
+        if (storageConfigured) {
           try {
             const uploaded = await uploadBufferToStorage({
               buffer: buf,
@@ -328,8 +330,19 @@ app.post('/api/uploads', (req: Request, res: Response) => {
             });
             return;
           } catch (storageErr) {
-            console.warn('Supabase image upload failed, falling back to data URL:', storageErr);
+            const msg = storageErr instanceof Error ? storageErr.message : String(storageErr);
+            console.warn('Supabase image upload failed, falling back to data URL:', msg);
+            storageFallbackReason = /bucket/i.test(msg) ? 'bucket_not_found_or_inaccessible'
+              : /jwt|unauthorized|forbidden|signature/i.test(msg) ? 'auth_or_project_mismatch'
+              : /not configured/i.test(msg) ? 'not_configured'
+              : 'upload_error';
           }
+        } else {
+          const missing: string[] = [];
+          if (!process.env.SUPABASE_URL) missing.push('SUPABASE_URL');
+          if (!(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY)) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+          if (!process.env.SUPABASE_STORAGE_BUCKET) missing.push('SUPABASE_STORAGE_BUCKET');
+          storageFallbackReason = missing.length ? `missing_env:${missing.join(',')}` : 'not_configured';
         }
 
         const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
@@ -339,6 +352,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
           size: file.size,
           mimeType: mime,
           storage: 'data-url',
+          storageFallbackReason,
         });
         return;
       } catch {

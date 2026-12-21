@@ -5,14 +5,26 @@ let _client: SupabaseClient | null = null;
 export const STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'ideabridge-uploads';
 const STORAGE_PREFIX = 'sb://';
 
+function getSupabaseServiceKey(): string {
+  return process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '';
+}
+
 export function isSupabaseStorageConfigured(): boolean {
-  return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  return Boolean(process.env.SUPABASE_URL && getSupabaseServiceKey());
+}
+
+export function getSupabaseStorageConfigStatus(): { configured: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (!process.env.SUPABASE_URL) missing.push('SUPABASE_URL');
+  if (!getSupabaseServiceKey()) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!process.env.SUPABASE_STORAGE_BUCKET) missing.push('SUPABASE_STORAGE_BUCKET');
+  return { configured: missing.length === 0 || (Boolean(process.env.SUPABASE_URL) && Boolean(getSupabaseServiceKey())), missing };
 }
 
 export function getSupabaseAdmin(): SupabaseClient {
   if (_client) return _client;
   const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const key = getSupabaseServiceKey();
   if (!url || !key) {
     throw new Error('Supabase Storage is not configured (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY).');
   }
