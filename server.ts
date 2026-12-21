@@ -6151,23 +6151,11 @@ async function startServer() {
   });
 }
 
-if (process.env.VERCEL) {
-  mountSpaStatic();
-  // ESM default export is used for Vercel.
-} else {
-  startServer().catch((err) => {
-    console.error('Fatal server startup error:', err);
-    process.exit(1);
-  });
-}
-
-
 // Founder notification test + daily summary (Vercel Cron)
 app.post('/api/internal/founder-notify-test', async (req: Request, res: Response) => {
   const secret = process.env['CRON_SECRET'] || '';
   const got = String(req.headers['x-cron-secret'] || req.headers['authorization'] || '').replace(/^Bearer\s+/i,'');
-  const isAdmin = await isFirebaseAdminRequest(req);
-  if (!isAdmin && (!secret || got !== secret)) {
+  if (!secret || got !== secret) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
@@ -6212,3 +6200,14 @@ app.all('/api/cron/founder-daily-summary', async (req: Request, res: Response) =
 
 export default app;
 export { isValidHttpUrl };
+
+if (process.env.VERCEL) {
+  mountSpaStatic();
+  // ESM default export is used for Vercel.
+} else {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}
+
