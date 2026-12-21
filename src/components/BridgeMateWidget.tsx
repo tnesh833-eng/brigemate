@@ -555,14 +555,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const sendVoiceMessageRef = useRef<(text: string) => void>(() => {});
 
   // Chat conversation state
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: settings.welcomeMessage || 'Hi! I am BridgeMate, your Intelligent Project & Research Assistant for ideabridge-mate. How can I help you build, research, or automate your project today?',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');

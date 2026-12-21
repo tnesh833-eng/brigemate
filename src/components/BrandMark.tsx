@@ -25,7 +25,7 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
     >
       <img
         src={LOGO_SRC}
-        alt="IDEA BRIDGE Logo"
+        alt="IdeaBridge Logo"
         className="w-full h-full object-contain"
       />
     </span>

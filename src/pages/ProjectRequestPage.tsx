@@ -440,10 +440,9 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
                   </label>
                   <input
                     type="url"
-                    required
                     value={form.linkedinProfileUrl}
                     onChange={(e) => updateField('linkedinProfileUrl', e.target.value)}
-                    placeholder="https://www.linkedin.com/in/your-username"
+                    placeholder="https://www.linkedin.com/in/your-username (Optional)"
                     className="w-full px-3.5 py-2.5 rounded-lg border border-[#CBD5E1]/40 text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   />
                 </div>

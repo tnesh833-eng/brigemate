@@ -442,7 +442,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({
                           {t.services.serviceLabel} {idx + 1}
                         </span>
                         <span className="text-[11px] font-mono text-[#475569] tabular-nums">
-                          {t.services.freeLabel} · ₹{svc.basePriceInr}
+                          {t.services.freeLabel} · ₹900
                         </span>
                       </div>
                       <h3 className="font-display text-xl font-semibold text-[#0F172A]">
@@ -471,7 +471,7 @@ export const ServicesPage: React.FC<ServicesPageProps> = ({
                         {t.services.firstOrderLabel} {t.services.freeLabel}
                       </span>
                       <span className="text-[#64748B] tabular-nums">
-                        {t.services.repeatLabel} ₹{svc.basePriceInr}
+                        {t.services.repeatLabel} ₹900
                       </span>
                     </div>
                     <button

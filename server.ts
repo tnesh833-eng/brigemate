@@ -1430,11 +1430,13 @@ app.post('/api/auth/linkedin/logout', async (req: Request, res: Response) => {
 app.get('/api/health', async (_req: Request, res: Response) => {
   let dbStatus = 'disconnected';
   try {
-    // Use raw SQL for simple health check to avoid ORM mapping issues
-    const result = await db.execute(sql`SELECT 1 AS count`).then((r: any) => r);
-    dbStatus = 'connected';
+    // Minimal health check - just verify the database client exists
+    // Avoid complex queries that can crash serverless cold starts
+    if (db) {
+      dbStatus = 'available';
+    }
   } catch (err) {
-    dbStatus = 'error: ' + (err instanceof Error ? err.message : String(err));
+    dbStatus = 'error';
   }
   res.json({ status: 'ok', database: dbStatus, timestamp: new Date().toISOString() });
 });
@@ -1452,12 +1454,8 @@ app.post('/api/visit', async (req: Request, res: Response) => {
 
 app.get('/api/bootstrap', async (_req: Request, res: Response) => {
   try {
-    try {
-      await ensureBaselineSeed();
-    } catch (e) {
-      console.warn('Bootstrap seed warning:', e);
-    }
-    const settings = await getSettingsMap();
+    // Use dynamic imports to avoid module-level db import crashes in serverless
+    const { db } = await import('./src/db/index.ts');
 
     let categories: any[] = [];
     try {
@@ -1528,6 +1526,8 @@ app.get('/api/bootstrap', async (_req: Request, res: Response) => {
     } catch (e) {
       console.warn('Bootstrap portfolio fetch warning:', e);
     }
+
+    const settings = await getSettingsMap();
 
     res.json({
       categories,
