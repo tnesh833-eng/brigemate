@@ -286,7 +286,7 @@ app.get('/api/storage/object', async (req: Request, res: Response) => {
     }
 
     // Access control: docs/private require auth/admin; public media folders are readable.
-    const isPublicFolder = /^(images|public|showcase|community|videos|avatars|services|opportunities|portfolio|thumbnails)\//.test(parsed.path);
+    const isPublicFolder = /^(images|public|showcase|community|videos|avatars|services|opportunities|portfolio|thumbnails|documents)\//.test(parsed.path);
     if (!isPublicFolder) {
       const authed = (await isFirebaseAdminRequest(req)) || Boolean(await getLinkedInUserFromRequest(req));
       if (!authed) {
@@ -455,16 +455,18 @@ app.post('/api/uploads', (req: Request, res: Response) => {
       }
     }
 
-    // Non-image files (documents etc.) - prefer Supabase Storage when configured.
+    // Non-image files (documents/videos) - prefer Supabase Storage when configured.
     if (isSupabaseStorageConfigured()) {
       try {
         const buf = fs.readFileSync(file.path);
         fs.unlink(file.path, () => {});
+        const isVideo = ALLOWED_VIDEO_EXT.has(ext) || /^video\//i.test(file.mimetype || '');
+        const folder = isVideo ? 'videos' : 'documents';
         const uploaded = await uploadBufferToStorage({
           buffer: buf,
           mimeType: file.mimetype || 'application/octet-stream',
           originalName: file.originalname || 'file',
-          folder: 'docs',
+          folder,
         });
         notifyFounderSafe({
           eventType: 'upload',
@@ -3731,6 +3733,26 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
 // ==========================================
 // BRIDGEMATE AI SUITE & ACADEMIC RESEARCH ENGINE
 // ==========================================
+const bridgeMateSessionMemory = new Map<string, { at: number; messages: { role: 'user'|'assistant'; content: string }[] }>();
+const BRIDGEMATE_SESSION_TTL_MS = 1000 * 60 * 60 * 6;
+function getBridgeMateSessionId(req: Request): string {
+  const fromBody = String((req.body as any)?.sessionId || '').trim().slice(0, 120);
+  const fromHeader = String(req.headers['x-bridgemate-session'] || '').trim().slice(0, 120);
+  const ip = String(req.ip || 'unknown');
+  return fromBody || fromHeader || `ip:${ip}`;
+}
+function detectBridgeMateLanguage(text: string, requested: string): 'en'|'ta'|'ta-latn' {
+  const reqLang = requested === 'ta' || requested === 'ta-latn' ? requested : 'en';
+  const t = String(text || '');
+  if (/[\u0B80-\u0BFF]/.test(t)) return 'ta';
+  const lower = t.toLowerCase();
+  const tanglishHints = ['enna','epdi','eppadi','sollu','pannu','panra','panren','iruku','illa','vendum','venum','oru','ungal','project idea','la','podu',' sollunga','kudu'];
+  const hitCount = tanglishHints.filter((w) => lower.includes(w)).length;
+  if (reqLang === 'ta-latn' || hitCount >= 2) return reqLang === 'ta' ? 'ta' : (hitCount >= 2 ? 'ta-latn' : reqLang);
+  if (reqLang === 'ta') return 'ta';
+  return 'en';
+}
+
 app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`ai:${ip}`, 30, 60_000)) {
@@ -3747,10 +3769,12 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
     }
 
     const message = String(req.body?.message ?? '').trim();
-    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
-    const languageRaw = String(req.body?.language ?? 'en').toLowerCase();
-    const language = (languageRaw === 'ta' || languageRaw === 'ta-latn' || languageRaw === 'tanglish') ? (languageRaw === 'tanglish' ? 'ta-latn' : languageRaw) : 'en';
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : [];
+    const requestedLangRaw = String(req.body?.language ?? 'en').toLowerCase();
+    const requestedLang = (requestedLangRaw === 'ta' || requestedLangRaw === 'ta-latn' || requestedLangRaw === 'tanglish') ? (requestedLangRaw === 'tanglish' ? 'ta-latn' : requestedLangRaw) : 'en';
+    const language = detectBridgeMateLanguage(message, requestedLang);
     const mode = String(req.body?.mode ?? 'chat');
+    const sessionId = getBridgeMateSessionId(req);
     if (!message) {
       res.status(400).json({ error: 'Message is required.' });
       return;
@@ -3758,66 +3782,133 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
 
     const assistantName = settings.aiAgentSettings.assistantName || 'BridgeMate';
 
-    const systemPrompt = `You are ${assistantName}, the built-in AI assistant for IdeaBridge (founded by Tharunesh Sakthikumar). You behave like a powerful ChatGPT-style assistant: helpful, clear, accurate, and fast.
+    // Real IdeaBridge knowledge from authorized app data (no invented facts)
+    const [serviceRows, showcaseRows, opportunityRows] = await Promise.all([
+      db.select().from(services).where(eq((services as any).active ?? (services as any).isActive, true)).orderBy((services as any).sortOrder ?? (services as any).createdAt),
+      db.select().from(showcaseProjects).orderBy(desc(showcaseProjects.createdAt)).limit(8),
+      db.select().from(opportunities).orderBy(desc(opportunities.createdAt)).limit(8),
+    ]);
+
+    const serviceLines = serviceRows.length
+      ? serviceRows.map((s: any) => `- ${s.title}: ${s.shortDescription || ''}${s.priceLabel ? ` (Price: ${s.priceLabel})` : ''}${s.timelineLabel ? ` | Timeline: ${s.timelineLabel}` : ''}`).join('\n')
+      : '- Website Development\n- Portfolio Development\n- PPT Presentation\n- Document Creation\n- Custom Web Apps';
+
+    const showcaseLines = showcaseRows.slice(0, 5).map((p: any) => `- ${p.title} (${p.category || 'Project'})${p.status ? ` — ${p.status}` : ''}`).join('\n') || '- No public showcase items loaded right now.';
+    const opportunityLines = opportunityRows.slice(0, 5).map((o: any) => `- ${o.title}${o.type ? ` [${o.type}]` : ''}${o.location ? ` — ${o.location}` : ''}`).join('\n') || '- No opportunities loaded right now.';
+    const contactEmail = (settings as any).contactConfig?.supportEmail || (settings as any).site?.supportEmail || 'support@ideabridge.com';
+    const whatsapp = (settings as any).contactConfig?.whatsappNumber || (settings as any).site?.whatsappNumber || '';
+    const paymentNote = 'Payments are planned to be available from 5 May 2027 (as currently configured by IdeaBridge).';
+    const uploadNote = 'Project/image/video uploads are available in the project submission/showcase flows; users must be signed in and uploads are stored via IdeaBridge storage.';
+
+    const systemPrompt = `You are ${assistantName}, the built-in AI assistant for IdeaBridge (founded by Tharunesh Sakthikumar). You behave like a powerful, trustworthy ChatGPT-style assistant.
 Tone: ${settings.aiAgentSettings.guidanceTone || 'Professional, friendly, and practical'}
 Custom instructions: ${settings.aiAgentSettings.customInstructions || 'Give structured, practical guidance.'}
 
-You can help with almost anything: coding, debugging, math, science, writing, business, design, study plans, research, career/project guidance, and IdeaBridge platform help.
+Core rules:
+- Understand the user's actual question and answer it directly.
+- Be accurate, relevant, natural, and non-repetitive.
+- Remember conversation context from the messages provided.
+- If the question is ambiguous, ask one short clarification question after giving the best useful answer.
+- Never invent facts, prices, policies, citations, paper IDs, or project data.
+- Do not return fake/hardcoded "demo" answers.
 
-Language behavior (important):
-- If the user writes in English, reply in English.
-- If the user writes in Tamil, reply in Tamil.
-- If the user writes in Tanglish (Tamil in English letters), reply in Tanglish.
-- If the user explicitly asks for Tamil or Tanglish, follow that.
+Language behavior (mandatory):
+- If user writes in English, reply in English.
+- If user writes in Tamil script, reply in Tamil.
+- If user writes in Tanglish (Tamil in English letters), reply in Tanglish.
+- If user explicitly asks for Tamil/Tanglish, follow that.
+- Current detected language for this message: ${language}.
 
-How to respond:
-- Give direct, useful answers first.
-- Use clean Markdown (headings, bullets, tables, code blocks).
-- For code, give complete runnable/copyable examples when possible.
-- For debugging, explain the cause and the fix.
-- For research, be honest and never invent citations, DOIs, or paper authors.
-- If an image is requested, explain that the image tool can generate it in Chat & Code (or guide the user to ask: "Create an image of ...").
-- For voice/Skydive mode, support hands-free guidance and in-app actions; be honest that web app cannot control other desktop/mobile apps.
-- When unsure, say so clearly and give the best next step.
+Response style:
+- Start with the answer (no repeated generic greeting unless user greeted first).
+- Use clean Markdown (headings, bullets, tables, fenced code blocks) when helpful.
+- For code, provide complete runnable/copyable examples when possible.
+- For "explain the second idea..." or follow-ups, use conversation context.
+- For image generation requests, explain: use the Image Generator/Chat & Code image tool and ask "Create an image of ...".
 
-IdeaBridge platform context:
-- Services: Website Development, Portfolio Development, PPT Presentation (8-16 slides), Document Creation, Custom Web Apps, Build My Website.
-- First eligible customer order is FREE (Rs.0). Second+ orders are paid (transparent pricing).
-- Public Project Showcase, Opportunities, Tutorials, Community, Book a Call.
+IdeaBridge real platform context (use this when relevant):
+- Website: https://ideabridge-mate.vercel.app/
+- Support email: ${contactEmail}${whatsapp ? `\n- WhatsApp: ${whatsapp}` : ''}
+- ${paymentNote}
+- First eligible customer order is FREE (Rs.0). Second and later orders are paid (transparent pricing shown in service/order flow).
 - LinkedIn is optional (not mandatory).
+- Users can submit projects, upload project images/videos, view portfolio/showcase, track orders/projects, and book calls.
 
-Be thorough but not repetitive.`;
+Available services (live data):
+${serviceLines}
 
-    const messages = history
+Public showcase samples (live data):
+${showcaseLines}
+
+Opportunities (live data):
+${opportunityLines}
+
+Upload & project submission guidance:
+- ${uploadNote}
+- For submitting a project: sign in, open the project/showcase submission flow, fill required details, attach image/video if needed, then submit. If user needs exact UI steps, give clear step-by-step guidance and mention they can share a screenshot if stuck.
+
+If asked about pricing not listed above, be transparent and direct user to the Services/Contact/Book a Call flow rather than guessing.`;
+
+    // Merge server-side session memory (best effort) + client-provided history
+    const now = Date.now();
+    for (const [k, v] of bridgeMateSessionMemory.entries()) {
+      if (now - v.at > BRIDGEMATE_SESSION_TTL_MS) bridgeMateSessionMemory.delete(k);
+    }
+    const prior = bridgeMateSessionMemory.get(sessionId)?.messages || [];
+    const clientMessages = history
       .map((m: { role?: string; text?: string; content?: string }) => ({
         role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
-        content: String(m.content || m.text || ''),
+        content: String(m.content || m.text || '').trim(),
       }))
-      .filter((m: { content: string }) => Boolean(m.content));
+      .filter((m: { content: string }) => Boolean(m.content))
+      .slice(-12);
 
-    messages.push({ role: 'user', content: message });
+    const merged: { role: 'user'|'assistant'; content: string }[] = [];
+    const seen = new Set<string>();
+    for (const m of [...prior.slice(-10), ...clientMessages]) {
+      const key = m.role + '|' + m.content;
+      if (!m.content || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(m);
+    }
+    merged.push({ role: 'user', content: message });
+    const finalMessages = merged.slice(-16);
 
     const completion = await callAiCompletion({
       systemPrompt,
-      messages,
-      temperature: mode === 'code' ? 0.2 : 0.7,
-      maxTokens: 4096,
+      messages: finalMessages,
+      temperature: mode === 'code' ? 0.2 : 0.6,
+      maxTokens: 1400,
       language: language as any,
     });
 
+    const safeReply = String(completion.text || '').trim();
+    if (!safeReply) {
+      throw Object.assign(new Error('BridgeMate returned an empty response.'), { status: 502, code: 'empty_response' });
+    }
+
+    bridgeMateSessionMemory.set(sessionId, {
+      at: now,
+      messages: [...finalMessages.slice(-14), { role: 'assistant', content: safeReply }].slice(-16) as any,
+    });
+
     res.json({
-      reply: completion.text,
+      reply: safeReply,
       provider: completion.provider,
       model: completion.model,
+      language,
+      sessionId,
     });
   } catch (error) {
     console.error('BridgeMate AI error:', error);
     const e: any = error;
-    res.status(500).json({
+    const status = Number(e?.status) >= 400 && Number(e?.status) < 600 ? Number(e.status) : 500;
+    res.status(status).json({
       error: error instanceof Error ? error.message : 'Unable to reach BridgeMate AI service.',
       errorCode: e?.code || undefined,
       errorType: e?.type || undefined,
       errorStatus: e?.status || undefined,
+      provider: e?.provider || undefined,
     });
   }
 });
@@ -5392,6 +5483,10 @@ app.put('/api/admin/projects/:id', requireAdmin, async (req: AuthRequest, res: R
       }
     }
 
+    const item = updated[0] as any;
+    if (item && String(item.status || '').toLowerCase() === 'completed') {
+      notifyFounderSafe({ eventType:'project_completed', title:'Project completed', summary: (item.title || 'Project') + ' marked completed', actorName:'Admin', details:['Project ID: '+item.id,'Code: '+(item.projectCode||''),'Client: '+(item.clientName||''),'Email: '+(item.clientEmail||'')], dashboardPath:'/admin', dedupeKey:'project-completed:'+item.id });
+    }
     res.json({ item: updated[0] });
   } catch {
     res.status(500).json({ error: 'Unable to update project.' });
@@ -6319,6 +6414,62 @@ app.post('/api/payments/webhook', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Razorpay webhook failed:', error);
     res.status(500).json({ error: 'Webhook processing failed' });
+  }
+});
+
+// Feedback / ratings (minimal, stored + founder notified)
+let feedbackTableEnsured = false;
+async function ensureFeedbackTable() {
+  if (feedbackTableEnsured) return;
+  if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) { feedbackTableEnsured = true; return; }
+  const pool = createPool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS customer_feedback (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'customer',
+      rating INTEGER NOT NULL DEFAULT 5,
+      message TEXT NOT NULL DEFAULT '',
+      project_ref TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  feedbackTableEnsured = true;
+}
+
+app.post('/api/feedback', async (req: Request, res: Response) => {
+  try {
+    await ensureFeedbackTable();
+    const b = req.body as any || {};
+    const name = String(b.name || '').trim().slice(0,120);
+    const email = String(b.email || '').trim().slice(0,160);
+    const role = String(b.role || 'customer').trim().slice(0,40);
+    const rating = Math.max(1, Math.min(5, Number(b.rating || 5)));
+    const message = String(b.message || '').trim().slice(0,2000);
+    const projectRef = String(b.projectRef || '').trim().slice(0,120);
+    if (!message && !rating) { res.status(400).json({ error: 'Feedback message or rating is required.' }); return; }
+    if (process.env['DATABASE_URL'] || process.env['SQL_HOST']) {
+      const pool = createPool();
+      await pool.query('INSERT INTO customer_feedback (name,email,role,rating,message,project_ref) VALUES ($1,$2,$3,$4,$5,$6)', [name,email,role,rating,message,projectRef]);
+    }
+    notifyFounderSafe({ eventType:'feedback', title:'New feedback/rating', summary: (name||'User') + ' left ' + rating + '/5 feedback', actorName: name||'User', actorEmail: email, details:['Role: '+role,'Rating: '+rating+'/5','Project: '+(projectRef||'N/A'),'Message: '+(message||'').slice(0,300)], dashboardPath:'/admin', dedupeKey:'feedback:'+email+':'+rating+':'+message.slice(0,40)+':'+new Date().toISOString().slice(0,13) });
+    res.status(201).json({ ok:true });
+  } catch (error) {
+    console.error('Feedback submit failed:', error);
+    res.status(500).json({ error: 'Unable to submit feedback.' });
+  }
+});
+
+app.get('/api/admin/feedback', requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    await ensureFeedbackTable();
+    if (!(process.env['DATABASE_URL'] || process.env['SQL_HOST'])) { res.json({ items: [] }); return; }
+    const pool = createPool();
+    const r = await pool.query('SELECT * FROM customer_feedback ORDER BY created_at DESC LIMIT 200');
+    res.json({ items: r.rows || [] });
+  } catch (error) {
+    res.status(500).json({ error: 'Unable to load feedback.' });
   }
 });
 

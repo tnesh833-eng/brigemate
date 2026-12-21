@@ -65,7 +65,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   return (
     <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 pointer-events-none">
-      <div className="max-w-7xl mx-auto pointer-events-auto rounded-2xl bg-white/92 backdrop-blur-xl border border-[#DCE3EE] shadow-[0_12px_36px_-22px_rgba(11,19,32,0.28)] px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto pointer-events-auto rounded-2xl bg-white/92 backdrop-blur-xl border border-[#DCE3EE] shadow-[0_12px_36px_-22px_rgba(11,19,32,0.28)] px-4 sm:px-6 h-16 flex items-center justify-between gap-4 overflow-hidden">
         {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
@@ -334,4 +334,3 @@ export const Navigation: React.FC<NavigationProps> = ({
     </header>
   );
 };
-

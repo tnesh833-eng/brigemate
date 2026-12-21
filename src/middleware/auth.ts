@@ -3,6 +3,12 @@ import { eq } from 'drizzle-orm';
 import { adminAuth, type DecodedIdToken } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { profiles } from '../db/schema.ts';
+import { notifyFounder } from '../lib/founder-notify.ts';
+
+function notifyFounderSafe(payload: any) {
+  const dedupeKey = String(payload.dedupeKey || '').slice(0,300) || [payload.eventType,payload.title,payload.actorEmail||'',payload.summary||'',new Date().toISOString().slice(0,16)].join('|');
+  void notifyFounder({ ...payload, dedupeKey }).catch((e)=>console.error('Founder notify failed', e));
+}
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
@@ -66,8 +72,11 @@ export async function syncProfileFromToken(decoded: DecodedIdToken) {
       },
     })
     .returning();
-
-  return inserted[0];
+  const created = inserted[0];
+  if (created) {
+    notifyFounderSafe({ eventType: 'registration', title: 'New account registration', summary: (created.fullName || created.email || 'User') + ' registered (' + (created.role || 'user') + ')', actorName: created.fullName || 'User', actorEmail: created.email || email, details: ['UID: '+uid, 'Role: '+(created.role||assignedRole), 'Email: '+(created.email||email)], dashboardPath: '/admin', dedupeKey: 'reg-profile:'+uid });
+  }
+  return created;
 }
 
 export const requireAuth = async (
