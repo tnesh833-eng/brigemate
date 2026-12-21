@@ -179,6 +179,35 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
+async function uploadToSupabaseStorageIfConfigured(fileBuffer: Buffer, mimeType: string, originalName: string): Promise<string | null> {
+  const supabaseUrl = (process.env['SUPABASE_URL'] || '').replace(/\/$/, '');
+  const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'] || process.env['SUPABASE_SERVICE_KEY'] || '';
+  const bucket = process.env['SUPABASE_STORAGE_BUCKET'] || 'uploads';
+  if (!supabaseUrl || !serviceKey) return null;
+  try {
+    const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'upload';
+    const objectPath = `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`;
+    const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeURIComponent(objectPath)}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${serviceKey}`,
+        'Content-Type': mimeType || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: new Uint8Array(fileBuffer),
+    });
+    if (!uploadRes.ok) {
+      const text = await uploadRes.text().catch(() => '');
+      console.warn('Supabase storage upload failed:', uploadRes.status, text.slice(0, 120));
+      return null;
+    }
+    return `${supabaseUrl}/storage/v1/object/public/${bucket}/${objectPath}`;
+  } catch (err) {
+    console.warn('Supabase storage upload error:', err);
+    return null;
+  }
+}
+
 app.post('/api/uploads', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`upload:${ip}`, 30, 60_000)) {
@@ -238,20 +267,23 @@ app.post('/api/uploads', (req: Request, res: Response) => {
       return;
     }
 
-    // For images, return a persistent data URL (works on Vercel/serverless and survives redeploys).
+    // For images, prefer Supabase Storage when configured; fall back to persistent data URL.
     if (isImage || kind === 'image') {
+      void (async () => {
       try {
         const buf = fs.readFileSync(file.path);
         fs.unlink(file.path, () => {});
         const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
           ? file.mimetype
           : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        const storedUrl = await uploadToSupabaseStorageIfConfigured(buf, mime, file.originalname || 'image');
+        const url = storedUrl || `data:${mime};base64,${buf.toString('base64')}`;
         res.status(201).json({
-          url: dataUrl,
+          url,
           name: file.originalname,
           size: file.size,
           mimeType: mime,
+          storage: storedUrl ? 'supabase' : 'data-url',
         });
         return;
       } catch {
@@ -259,6 +291,8 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         res.status(500).json({ error: 'Unable to process uploaded image.' });
         return;
       }
+      })();
+      return;
     }
   });
 });
