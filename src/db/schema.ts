@@ -500,26 +500,6 @@ export const customerNotifications = pgTable('customer_notifications', {
   read: boolean('read').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
-
-export const opportunities = pgTable('opportunities', {
-  id: serial('id').primaryKey(),
-  title: text('title').notNull(),
-  description: text('description').notNull(),
-  category: text('category').notNull().default('Internship'), // 'Internship' | 'Scholarship' | 'Hackathon' | 'Competition' | 'Workshop' | 'Free Certification'
-  source: text('source').notNull().default(''), // Company name or organization
-  logoUrl: text('logo_url').notNull().default(''),
-  applyUrl: text('apply_url').notNull().default(''),
-  eligibility: text('eligibility').notNull().default(''),
-  benefits: text('benefits').notNull().default(''),
-  deadline: text('deadline').notNull().default(''),
-  location: text('location').notNull().default(''),
-  views: integer('views').notNull().default(0),
-  isExpired: boolean('is_expired').notNull().default(false),
-  savedBy: jsonb('saved_by').$type<string[]>().notNull().default([]),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
-
 export const aptitudeQuestions = pgTable('aptitude_questions', {
   id: serial('id').primaryKey(),
   companyName: text('company_name').notNull().default('General'),

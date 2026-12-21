@@ -626,6 +626,24 @@ function createMockDb(): NodePgDatabase<typeof schema> {
   return mock as unknown as NodePgDatabase<typeof schema>;
 }
 
-export const db: NodePgDatabase<typeof schema> = process.env['SQL_HOST'] || process.env['DATABASE_URL']
-  ? drizzle(createPool(), { schema })
-  : createMockDb();
+function hasDatabaseConfig(): boolean {
+  return Boolean(process.env['DATABASE_URL'] || process.env['SQL_HOST']);
+}
+
+function isSupabasePooler(): boolean {
+  const cs = process.env['DATABASE_URL'] || '';
+  return cs.includes('supabase.co') || cs.includes(':6543') || cs.includes('pooler.supabase');
+}
+
+function createRealDb(): NodePgDatabase<typeof schema> {
+  const pool = createPool();
+  // For Supabase transaction pooler, disable prepared statements.
+  const options: any = { schema };
+  if (isSupabasePooler()) {
+    options.prepare = false;
+  }
+  return drizzle(pool, options);
+}
+
+// Use real PostgreSQL (Supabase/Neon/etc.) when configured; fall back to in-memory mock only for local dev.
+export const db = hasDatabaseConfig() ? createRealDb() : createMockDb();
