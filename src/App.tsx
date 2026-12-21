@@ -38,6 +38,8 @@ import { FounderProfilePage } from './pages/FounderProfilePage';
 import { ContactPage } from './pages/ContactPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DeploymentGuidePage } from './pages/DeploymentGuidePage';
+import CustomerDashboardPage from './pages/CustomerDashboardPage';
+import StudentDashboardPage from './pages/StudentDashboardPage';
 
 const INITIAL_BOOTSTRAP: BootstrapData = {
   categories: [],
@@ -281,10 +283,10 @@ export function App() {
       return <DeploymentGuidePage site={bootstrap.site} />;
     }
     if (pathname === '/customer-dashboard') {
-      return <CustomerDashboardPage onNavigate={navigate} />;
+      return <CustomerDashboardPage />;
     }
     if (pathname === '/student-dashboard') {
-      return <StudentDashboardPage onNavigate={navigate} />;
+      return <StudentDashboardPage />;
     }
     if (pathname === '/admin') {
       return (

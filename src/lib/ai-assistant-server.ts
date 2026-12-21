@@ -24,7 +24,7 @@ export interface AiCompletionOptions {
  */
 export interface AiCompletionResult {
   text: string;
-  provider: 'openai' | 'gemini';
+  provider: 'openai' | 'gemini' | 'error';
   model: string;
   language: 'en' | 'ta' | 'ta-latn';
 }

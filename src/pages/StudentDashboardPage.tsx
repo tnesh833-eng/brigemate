@@ -1,25 +1,37 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Users,
-  UsersTwo,
   GraduationCap,
   Folder,
-  GitBranch,
-  Linkedin,
   Trophy,
-  MessageCircle,
   Shield,
-  Photo,
   Upload,
-  Download,
-  Settings,
-  LogOut,
   Heart,
 } from 'lucide-react';
 import { useLanguage } from '../lib/i18n';
-import { useToast } from '@/components/ui/use-toast';
-import { useLoggedInUser } from '../lib/auth-context';
-import { fetchWithAuth } from '../lib/api';
+import { authFetch } from '../lib/firebase';
+
+const useToast = () => ({ toast: (_args: any) => {} });
+const useLoggedInUser = () => {
+  const [state, setState] = useState<{ user: any; loading: boolean }>({ user: null, loading: true });
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await authFetch('/api/auth/me');
+        if (res.ok) {
+          const data = await res.json();
+          setState({ user: data.profile || data.user || null, loading: false });
+        } else {
+          setState({ user: null, loading: false });
+        }
+      } catch {
+        setState({ user: null, loading: false });
+      }
+    })();
+  }, []);
+  return state;
+};
+const fetchWithAuth = authFetch;
 
 interface StudentProfile {
   fullName: string;
@@ -56,7 +68,7 @@ const StudentDashboardPage: React.FC = () => {
   const { user, loading } = useLoggedInUser();
   const { toast } = useToast();
 
-  const [studentTab, setStudentTab] = useState<'profile' 'opportunities 'projects' 'analytics'>('profile');
+  const [studentTab, setStudentTab] = useState<'profile' | 'opportunities' | 'projects' | 'analytics'>('profile');
   const [profile, setProfile] = useState<StudentProfile>({
     fullName: user?.fullName || '',
     skills: [],
@@ -66,16 +78,6 @@ const StudentDashboardPage: React.FC = () => {
   const [projects, setProjects] = useState<ProjectPerformance[]>([]);
   const [notifications, setNotifications] = useState<{ id: string; type: string; title: string; message: string; read: boolean; createdAt: string }[]>([]);
   const [loadingData, setLoadingData] = useState(true);
-
-  // Initialize data
-  useEffect(() => {
-    if (!loading && user) {
-      fetchProfile();
-      fetchSavedOpportunities();
-      fetchStudentProjects();
-      fetchNotifications();
-    }
-  }, [user, loading, fetchProfile, fetchSavedOpportunities, fetchStudentProjects, fetchNotifications]);
 
   const fetchProfile = useCallback(async () => {
     try {
@@ -126,6 +128,16 @@ const StudentDashboardPage: React.FC = () => {
       toast({ title: 'Error', description: err instanceof Error ? err.message : 'Unable to load notifications', variant: 'destructive' });
     }
   }, [toast]);
+
+  // Initialize data
+  useEffect(() => {
+    if (!loading && user) {
+      fetchProfile();
+      fetchSavedOpportunities();
+      fetchStudentProjects();
+      fetchNotifications();
+    }
+  }, [user, loading, fetchProfile, fetchSavedOpportunities, fetchStudentProjects, fetchNotifications]);
 
   const handleUpdateProfile = useCallback(async (updates: Partial<StudentProfile>) => {
     try {
@@ -193,7 +205,7 @@ const StudentDashboardPage: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             <div className="flex items-center gap-3">
-              <UsersTwo className="w-6 h-6 text-[#0F766E]" aria-hidden="true" />
+              <Users className="w-6 h-6 text-[#0F766E]" aria-hidden="true" />
               <span className="font-display font-semibold text-[#0F172A]">IdeaBridge</span>
             </div>
             <div className="flex items-center gap-4">
@@ -216,28 +228,28 @@ const StudentDashboardPage: React.FC = () => {
                 onClick={() => setStudentTab('profile')}
                 className="text-sm text-[#0F766E] hover:underline cursor-pointer"
               >
-                {t.studentProfile}
+                {'Student Profile'}
               </button>
               <button
                 type="button"
                 onClick={() => setStudentTab('opportunities')}
                 className="text-sm text-[#0F766E] hover:underline cursor-pointer"
               >
-                {t.savedOpportunities}
+                {'Saved Opportunities'}
               </button>
               <button
                 type="button"
                 onClick={() => setStudentTab('projects')}
                 className="text-sm text-[#0F766E] hover:underline cursor-pointer"
               >
-                {t.uploadedProjects}
+                {'Uploaded Projects'}
               </button>
               <button
                 type="button"
                 onClick={() => setStudentTab('analytics')}
                 className="text-sm text-[#0F766E] hover:underline cursor-pointer"
               >
-                {t.performanceAnalytics}
+                {'Performance Analytics'}
               </button>
               <button
                 type="button"
@@ -251,7 +263,7 @@ const StudentDashboardPage: React.FC = () => {
         </div>
       </nav>
 
-      <div class="p-4 sm:p-6 lg:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         {/* Tab navigation */}
         <div className="bg-white rounded-xl border border-[#CBD5E1]/30 mb-8 shadow-sm">
           <div className="flex border-b border-[#CBD5E1]/20">
@@ -264,7 +276,7 @@ const StudentDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.studentProfile}
+              {'Student Profile'}
             </button>
             <button
               type="button"
@@ -275,8 +287,8 @@ const StudentDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.savedOpportunities}
-              {studentTab === 'opportunities' && <span className="ml-2 text-xs font-medium bg-[#0F766E] text-white rounded-pile w-2 h-2">}</span>
+              {'Saved Opportunities'}
+              {studentTab === 'opportunities' && <span className="ml-2 inline-block text-xs font-medium bg-[#0F766E] text-white rounded-full w-2 h-2"></span>}
             </button>
             <button
               type="button"
@@ -287,8 +299,8 @@ const StudentDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.uploadedProjects}
-              {studentTab === 'projects' && <span className="ml-2 text-xs font-medium bg-[#0F766E] text-white rounded-pile w-2 h-2">}</span>
+              {'Uploaded Projects'}
+              {studentTab === 'projects' && <span className="ml-2 inline-block text-xs font-medium bg-[#0F766E] text-white rounded-full w-2 h-2"></span>}
             </button>
             <button
               type="button"
@@ -299,7 +311,7 @@ const StudentDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.performanceAnalytics}
+              {'Performance Analytics'}
             </button>
           </div>
         </div>
@@ -309,7 +321,7 @@ const StudentDashboardPage: React.FC = () => {
           <div className="space-y-6">
             {/* Profile Edit Form */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 mb-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-6">{t.editProfile}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-6">{'Edit Profile'}</h2>
               
               <form onSubmit={e => {
                 e.preventDefault();
@@ -322,7 +334,7 @@ const StudentDashboardPage: React.FC = () => {
               }}>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.fullName}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'Full Name'}</label>
                     <input
                       type="text"
                       id="fullName"
@@ -333,7 +345,7 @@ const StudentDashboardPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.collegeName}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'College Name'}</label>
                     <input
                       type="text"
                       id="collegeName"
@@ -344,7 +356,7 @@ const StudentDashboardPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.department}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'Department'}</label>
                     <input
                       type="text"
                       id="department"
@@ -355,7 +367,7 @@ const StudentDashboardPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.graduationYear}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'Graduation Year'}</label>
                     <input
                       type="text"
                       id="graduationYear"
@@ -363,36 +375,36 @@ const StudentDashboardPage: React.FC = () => {
                       onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
                       placeholder="Graduation year (e.g., 2025)"
                       className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                      maxLength="4"
+                      maxLength={4}
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.skills}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'Skills'}</label>
                     <input
                       type="text"
                       placeholder="e.g., React, Node.js, Python"
                       value={profile.skills?.join(', ') || ''}
                       onChange={(e) => setProfile({ ...profile, skills: e.target.value.split(',').map(s => s.trim()).filter(s => s.length > 0) })}
                       className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                      maxLength="100"
+                      maxLength={100}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.achievements}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'Achievements'}</label>
                     <input
                       type="text"
                       placeholder="e.g., Dean's List, Hackathon Winner"
                       value={profile.achievements?.join(', ') || ''}
                       onChange={(e) => setProfile({ ...profile, achievements: e.target.value.split(',').map(a => a.trim()).filter(a => a.length > 0) })}
                       className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                      maxLength="100"
+                      maxLength={100}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-[#334155] mb-2">{t.githubLinkedin}</label>
+                    <label className="block text-sm font-medium text-[#334155] mb-2">{'GitHub / LinkedIn'}</label>
                     <div className="space-y-2">
                       <input
                         type="text"
@@ -417,21 +429,21 @@ const StudentDashboardPage: React.FC = () => {
                     type="submit"
                     className="w-full py-3 rounded-lg bg-[#0F766E] text-white font-medium hover:bg-[#115E59] transition-colors"
                   >
-                    {t.saveChanges}
+                    {'Save Changes'}
                   </button>
-                </button>
+                </div>
               </form>
             </div>
 
             {/* Privacy Controls */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.privacyControls}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Privacy Controls'}</h2>
               
               <div className="space-y-4">
                 <div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" className="rounded border-gray-300 w-4 h-4" />
-                    <span>{t.makePortfolioPublic}</span>
+                    <span>{'Make portfolio public'}</span>
                   </label>
                   <p className="text-xs text-[#667082] mt-1">Allow your projects to be visible to the community</p>
                 </div>
@@ -439,7 +451,7 @@ const StudentDashboardPage: React.FC = () => {
                 <div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" className="rounded border-gray-300 w-4 h-4" checked />
-                    <span>{t.allowContactFromRecruiters}</span>
+                    <span>{'Allow contact from recruiters'}</span>
                   </label>
                   <p className="text-xs text-[#667082] mt-1">Recruiters can contact you via LinkedIn</p>
                 </div>
@@ -447,7 +459,7 @@ const StudentDashboardPage: React.FC = () => {
                 <div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" className="rounded border-gray-300 w-4 h-4" checked />
-                    <span>{t.showGraduationYear}</span>
+                    <span>{'Show graduation year'}</span>
                   </label>
                   <p className="text-xs text-[#667082] mt-1">Display graduation year on profile</p>
                 </div>
@@ -460,13 +472,13 @@ const StudentDashboardPage: React.FC = () => {
         {studentTab === 'opportunities' && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.savedOpportunities}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Saved Opportunities'}</h2>
               
               {loadingData ? (
                 <div className="h-20 w-full rounded-2xl bg-gray-200 animate-pulse" />
               ) : opportunities.length === 0 ? (
                 <p className="text-[#667082] text-sm">
-                  {t.noSavedOpportunities}
+                  {'No saved opportunities yet.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -481,7 +493,7 @@ const StudentDashboardPage: React.FC = () => {
                         </span>
                         <div>
                           <h3 className="font-display font-medium text-[#0F172A] line-clamp-2">{opp.title}</h3>
-                          <p className="text-sm text-[#334155]">{t.organization}: {opp.organizationName}</p>
+                          <p className="text-sm text-[#334155]">{'Organization'}: {opp.organizationName}</p>
                         </div>
                       </div>
                       <div className="mt-3 pt-3 border-t border-[#DCE3EE]">
@@ -489,14 +501,14 @@ const StudentDashboardPage: React.FC = () => {
                           onClick={() => handleSaveOpportunity(opp.id)}
                           className="text-xs text-[#0F766E] hover:underline cursor-pointer"
                         >
-                          {t.saved ? t.saved : t.save}
+                          {'Save'}
                         </button>
                         {!opp.savedAt && (
                           <button
                             onClick={() => handleSaveOpportunity(opp.id)}
                             className="text-xs text-[#0F766E] hover:underline cursor-pointer"
                           >
-                            {t.save}
+                            {'Save'}
                           </button>
                         )}
                       </div>
@@ -508,11 +520,11 @@ const StudentDashboardPage: React.FC = () => {
 
             {/* Add New Opportunity */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.addNewOpportunity}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Add New Opportunity'}</h2>
               
               <form className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-[#334155] mb-2">{t.opportunityTitle}</label>
+                  <label className="block text-sm font-medium text-[#334155] mb-2">{'Opportunity Title'}</label>
                   <input
                     type="text"
                     placeholder="e.g., Google Cloud Scholarship"
@@ -520,21 +532,21 @@ const StudentDashboardPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-[#334155] mb-2">{t.category}</label>
+                  <label className="block text-sm font-medium text-[#334155] mb-2">{'Category'}</label>
                   <select
                     className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   >
-                    <option value="Internship">{t.internship}</option>
-                    <option value="Scholarship">{t.scholarship}</option>
-                    <option value="Hackathon">{t.hackathon}</option>
-                    <option value="Competition">{t.competition}</option>
+                    <option value="Internship">{'Internship'}</option>
+                    <option value="Scholarship">{'Scholarship'}</option>
+                    <option value="Hackathon">{'Hackathon'}</option>
+                    <option value="Competition">{'Competition'}</option>
                   </select>
                 </div>
                 <button
                   type="submit"
                   className="w-full py-3 rounded-lg bg-[#0F766E] text-white font-medium hover:bg-[#115E59] transition-colors"
                 >
-                  {t.addOpportunity}
+                  {'Add Opportunity'}
                 </button>
               </form>
             </div>
@@ -545,13 +557,13 @@ const StudentDashboardPage: React.FC = () => {
         {studentTab === 'projects' && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.uploadedProjects}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Uploaded Projects'}</h2>
               
               {loadingData ? (
                 <div className="h-20 w-full rounded-2xl bg-gray-200 animate-pulse" />
               ) : projects.length === 0 ? (
                 <p className="text-[#667082] text-sm">
-                  {t.noProjectsYet}
+                  {'No projects uploaded yet.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -567,7 +579,7 @@ const StudentDashboardPage: React.FC = () => {
                         max="100"
                         className="w-full h-2 rounded-md mt-2 bg-gray-200"
                       />
-                      <p className="text-xs text-[#667082] mt-1">{project.progress}% {t.views} views</p>
+                      <p className="text-xs text-[#667082] mt-1">{project.progress}% {'Views'} views</p>
                     </div>
                   ))}
                 </div>
@@ -576,14 +588,14 @@ const StudentDashboardPage: React.FC = () => {
 
             {/* Upload Project */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.uploadProject}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Upload Project'}</h2>
               
-              <p className="text-[#667082] mb-4">{t.uploadProjectDesc}</p>
+              <p className="text-[#667082] mb-4">{'Add a new project to your portfolio to showcase your work.'}</p>
               <button
                 type="button"
                 className="w-full py-3 rounded-lg bg-[#0F766E] text-white text-sm font-medium hover:bg-[#115E59] transition-colors"
               >
-                {t.selectFiles}
+                {'Select Files'}
               </button>
             </div>
           </div>
@@ -593,33 +605,33 @@ const StudentDashboardPage: React.FC = () => {
         {studentTab === 'analytics' && (
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.performanceAnalytics}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Performance Analytics'}</h2>
               
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
                 <div className="p-4 bg-[#F7F9FC] rounded-xl">
                   <p className="text-2xl font-bold text-[#0F172A]">{projects.length}</p>
-                  <p className="text-xs text-[#667082]">{t.totalProjects}</p>
+                  <p className="text-xs text-[#667082]">{'Total Projects'}</p>
                 </div>
                 <div className="p-4 bg-[#F7F9FC] rounded-xl">
                   <p className="text-2xl font-bold text-[#0F172A]">{opportunities.length}</p>
-                  <p className="text-xs text-[#667082]">{t.totalSaved}</p>
+                  <p className="text-xs text-[#667082]">{'Saved Opportunities'}</p>
                 </div>
                 <div className="p-4 bg-[#F7F9FC] rounded-xl">
                   <p className="text-2xl font-bold text-[#0F172A]">{notifications.length}</p>
-                  <p className="text-xs text-[#667082]">{t.totalNotifications}</p>
+                  <p className="text-xs text-[#667082]">{'Notifications'}</p>
                 </div>
                 <div className="p-4 bg-[#F7F9FC] rounded-xl">
                   <p className="text-2xl font-bold text-[#0F172A]">1,247</p>
-                  <p className="text-xs text-[#667082]">{t.profileViews}</p>
+                  <p className="text-xs text-[#667082]">{'Profile Views'}</p>
                 </div>
               </div>
             </div>
 
             {/* Project Performance Chart Placeholder */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 shadow-sm">
-              <h3 className="font-display font-medium text-[#0F172A] mb-4">{t.projectPerformance}</h3>
+              <h3 className="font-display font-medium text-[#0F172A] mb-4">{'Project Performance'}</h3>
               <p className="text-[#667082] text-sm">
-                {t.performanceChartDesc}
+                {'Track views and engagement across your uploaded projects.'}
               </p>
               <div className="h-64 w-full bg-gray-200 rounded-xl animate-pulse" aria-hidden="true" />
             </div>

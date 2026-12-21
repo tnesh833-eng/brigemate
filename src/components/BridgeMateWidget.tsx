@@ -1556,14 +1556,14 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     // Open websites (fallback)
     if (/^\s*(open|go\s+to)\s+(\w+)\.com$/i.test(text)) {
       const match = text.match(/^\s*(open|go\s+to)\s+(\w+)\.com$/i);
-      const site = match[2].toLowerCase();
-      const urls = { google: 'https://www.google.com', youtube: 'https://www.youtube.com', github: 'https://github.com' };
-      if (urls[site]) {
+      const site = (match?.[2] || '').toLowerCase();
+      const urls: Record<string, string> = { google: 'https://www.google.com', youtube: 'https://www.youtube.com', github: 'https://github.com' };
+      if (site && urls[site]) {
         commitUserMessage();
         window.open(urls[site], '_blank');
         replyAndContinue(`Opening ${site}.`);
       } else {
-        replyAndContinue(`I can open ${site}. Please say open google, open youtube, or open github.`);
+        replyAndContinue(`I can open ${site || 'that site'}. Please say open google, open youtube, or open github.`);
       }
       return true;
     }

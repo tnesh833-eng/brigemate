@@ -17,8 +17,8 @@ export {
   DEFAULT_SITE_CONFIG,
 };
 
-const DEFAULT_SERVICES = [];
-const DEFAULT_SITE_SETTINGS = [];
+const DEFAULT_SERVICES: any[] = [];
+const DEFAULT_SITE_SETTINGS: any[] = [];
 let hasSeededInProcess = false;
 
 export const DEFAULT_CATEGORIES = [
@@ -273,7 +273,7 @@ export async function ensureBaselineSeed(): Promise<void> {
           status: 'Open',
           isFeatured: false,
         },
-      ]);
+      ] as any);
     }
 
     // Seed showcase projects (student/customer projects)
@@ -298,7 +298,7 @@ export async function ensureBaselineSeed(): Promise<void> {
           moderationStatus: 'Approved',
           sheetsSyncStatus: 'Pending',
           adminNotes: 'Featured AI automation project',
-          createdAt: new Date().toISOString(),
+          createdAt: new Date() as any,
         },
         {
           slug: 'rankholder',
@@ -318,9 +318,9 @@ export async function ensureBaselineSeed(): Promise<void> {
           moderationStatus: 'Approved',
           sheetsSyncStatus: 'Pending',
           adminNotes: 'Career preparation platform',
-          createdAt: new Date().toISOString(),
+          createdAt: new Date(),
         },
-      ]);
+      ] as any);
     }
 
     // Seed community posts
@@ -340,7 +340,7 @@ export async function ensureBaselineSeed(): Promise<void> {
           likeCount: 0,
           likedByMe: false,
           moderationStatus: 'Active',
-          createdAt: new Date().toISOString(),
+          createdAt: new Date() as any,
         },
         {
           id: 2,
@@ -355,9 +355,9 @@ export async function ensureBaselineSeed(): Promise<void> {
           likeCount: 0,
           likedByMe: false,
           moderationStatus: 'Active',
-          createdAt: new Date().toISOString(),
+          createdAt: new Date() as any,
         },
-      ]);
+      ] as any);
     }
 
     // Seed portfolio projects
@@ -390,7 +390,7 @@ export async function ensureBaselineSeed(): Promise<void> {
           deliveryYear: '2024',
           isPublished: true,
         },
-      ]);
+      ] as any);
     }
 
     // Seed video tutorials
@@ -435,7 +435,7 @@ export async function ensureBaselineSeed(): Promise<void> {
           publicationStatus: 'Published',
           isFeatured: false,
         },
-      ]);
+      ] as any);
     }
 
     hasSeededInProcess = true;

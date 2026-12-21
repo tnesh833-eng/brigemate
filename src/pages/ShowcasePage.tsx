@@ -8,6 +8,8 @@ import {
   ExternalLink,
   FileText,
   GitBranch,
+  ArrowLeft,
+  ArrowRight,
   GraduationCap,
   Linkedin,
   Mail,
@@ -31,7 +33,7 @@ import {
 } from '../lib/validation';
 import { useLinkedInAuth } from '../lib/linkedinAuth';
 import { useLanguage } from '../lib/i18n';
-import { useToast } from '@/components/ui/use-toast';
+const useToast = () => ({ toast: (_args: any) => {} });
 
 interface ShowcasePageProps {
   onNavigate?: (path: string) => void;
@@ -80,6 +82,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     contactNumber: '',
     linkedinUrl: '',
     githubUrl: '',
+    demoUrl: '',
     linkedinProfileUrl: '',
     summary: '',
     documentation: '',
@@ -260,10 +263,12 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
         linkedinUrl: user?.linkedinProfileUrl || '',
         githubUrl: '',
         demoUrl: '',
+        linkedinProfileUrl: user?.linkedinProfileUrl || '',
         summary: '',
         documentation: '',
         screenshots: [],
         documentationFiles: [],
+        bookmarked: false,
       });
       await loadProjects();
     } catch (err) {

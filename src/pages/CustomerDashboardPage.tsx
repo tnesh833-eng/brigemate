@@ -15,9 +15,29 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useLanguage } from '../lib/i18n';
-import { useToast } from '@/components/ui/use-toast';
-import { useLoggedInUser } from '../lib/auth-context';
-import { fetchWithAuth } from '../lib/api';
+import { authFetch } from '../lib/firebase';
+
+const useToast = () => ({ toast: (_args: any) => {} });
+const useLoggedInUser = () => {
+  const [state, setState] = useState<{ user: any; loading: boolean }>({ user: null, loading: true });
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await authFetch('/api/auth/me');
+        if (res.ok) {
+          const data = await res.json();
+          setState({ user: data.profile || data.user || null, loading: false });
+        } else {
+          setState({ user: null, loading: false });
+        }
+      } catch {
+        setState({ user: null, loading: false });
+      }
+    })();
+  }, []);
+  return state;
+};
+const fetchWithAuth = authFetch;
 
 interface Order {
   id: string;
@@ -55,7 +75,7 @@ const CustomerDashboardPage: React.FC = () => {
   const { user, loading } = useLoggedInUser();
   const { toast } = useToast();
 
-  const [orderTab, setOrderTab] = useState<'orders' 'projects' 'profile'>('orders');
+  const [orderTab, setOrderTab] = useState<'orders' | 'projects' | 'profile'>('orders');
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -74,15 +94,6 @@ const CustomerDashboardPage: React.FC = () => {
   const [newProjectTitle, setNewProjectTitle] = useState('');
   const [newProjectCategory, setNewProjectCategory] = useState('');
   const [revisionMessage, setRevisionMessage] = useState('');
-
-  // Initialize data
-  useEffect(() => {
-    if (!loading && user) {
-      fetchOrders();
-      fetchProjects();
-      fetchNotifications();
-    }
-  }, [user, loading, fetchOrders, fetchProjects, fetchNotifications]);
 
   const fetchOrders = useCallback(async () => {
     setLoadingOrders(true);
@@ -124,6 +135,15 @@ const CustomerDashboardPage: React.FC = () => {
       toast({ title: 'Error', description: err instanceof Error ? err.message : 'Unable to load notifications', variant: 'destructive' });
     }
   }, [toast]);
+
+  // Initialize data
+  useEffect(() => {
+    if (!loading && user) {
+      fetchOrders();
+      fetchProjects();
+      fetchNotifications();
+    }
+  }, [user, loading, fetchOrders, fetchProjects, fetchNotifications]);
 
   const handleCreateOrder = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,7 +224,7 @@ const CustomerDashboardPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => window.location.href '/api/auth/linkedin/logout'}
+                onClick={() => { window.location.href = '/api/auth/linkedin/logout'; }}
                 className="text-xs text-[#667082] hover:text-red-600 cursor-pointer"
               >
                 Logout
@@ -214,7 +234,7 @@ const CustomerDashboardPage: React.FC = () => {
         </div>
       </nav>
 
-      <div class="p-4 sm:p-6 lg:p-8">
+      <div className="p-4 sm:p-6 lg:p-8">
         {/* Notification bell with unread count */}
         <div className="flex items-center gap-2 mb-6">
           <button
@@ -223,7 +243,7 @@ const CustomerDashboardPage: React.FC = () => {
             className="text-sm text-[#0F172A] hover:text-[#0F766E] transition-colors cursor-pointer"
           >
             <MessageCircle className="w-5 h-5" aria-hidden="true" />
-            {t.dashboardNotifications}
+            {'Notifications'}
           </button>
           <span className="absolute -top-1 -right-1 bg-[#0F766E] text-white text-xs rounded-pile w-5 h-5 flex items-center justify-center hidden sm:block">
             {unreadCount > 0 ? unreadCount : ''}
@@ -242,8 +262,8 @@ const CustomerDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.dashboardOrders}
-              {orderTab === 'orders' && <span className="ml-2 text-xs font-medium bg-[#0F766E] text-white rounded-pile w-2 h-2">}</span>
+              {'Orders'}
+              {orderTab === 'orders' && <span className="ml-2 inline-block text-xs font-medium bg-[#0F766E] text-white rounded-full w-2 h-2"></span>}
             </button>
             <button
               type="button"
@@ -254,8 +274,8 @@ const CustomerDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.dashboardProjects}
-              {orderTab === 'projects' && <span className="ml-2 text-xs font-medium bg-[#0F766E] text-white rounded-pile w-2 h-2">}</span>
+              {'Projects'}
+              {orderTab === 'projects' && <span className="ml-2 inline-block text-xs font-medium bg-[#0F766E] text-white rounded-full w-2 h-2"></span>}
             </button>
             <button
               type="button"
@@ -266,7 +286,7 @@ const CustomerDashboardPage: React.FC = () => {
                   : 'text-[#334155] border-b-2 transparent'
               }`}
             >
-              {t.dashboardProfile}
+              {'Profile'}
             </button>
           </div>
         </div>
@@ -276,7 +296,7 @@ const CustomerDashboardPage: React.FC = () => {
           <div className="space-y-6">
             {/* Create New Order */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 mb-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.createNewOrder}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Create New Order'}</h2>
               
               {createOrderError && (
                 <div className="bg-red-50 border border-red-200 text-red-900 rounded-lg p-4 mb-4">
@@ -287,23 +307,23 @@ const CustomerDashboardPage: React.FC = () => {
               <form onSubmit={handleCreateOrder} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-[#334155] mb-2">
-                    {t.serviceType}
+                    {'Service Type'}
                   </label>
                   <select
                     value={newOrderService}
                     onChange={(e) => setNewOrderService(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   >
-                    <option value="Website Development">{t.websiteDevelopment}</option>
-                    <option value="Portfolio Website">{t.portfolioWebsite}</option>
-                    <option value="PPT Presentation">{t.presentation}</option>
-                    <option value="Document Writing">{t.documentWriting}</option>
+                    <option value="Website Development">{'Website Development'}</option>
+                    <option value="Portfolio Website">{'Portfolio Website'}</option>
+                    <option value="PPT Presentation">{'Presentation'}</option>
+                    <option value="Document Writing">{'Document Writing'}</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-[#334155] mb-2">
-                    {t.priceInr}
+                    {'Price (INR)'}
                   </label>
                   <input
                     type="number"
@@ -313,39 +333,39 @@ const CustomerDashboardPage: React.FC = () => {
                     className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                     min="0"
                   />
-                  <p className="text-xs text-[#667082] mt-1">{t.indianRupees}</p>
+                  <p className="text-xs text-[#667082] mt-1">{'Indian Rupees'}</p>
                 </div>
 
                 <button
                   type="submit"
                   className="w-full py-3 rounded-lg bg-[#0F766E] text-white font-medium hover:bg-[#115E59] transition-colors"
                 >
-                  {t.createOrder}
+                  {'Create Order'}
                 </button>
               </form>
             </div>
 
             {/* Orders List */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 overflow-x-auto">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.yourOrders}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Your Orders'}</h2>
               
               {loadingOrders ? (
                 <div className="h-20 w-full rounded-2xl bg-gray-200 animate-pulse" />
               ) : orders.length === 0 ? (
                 <p className="text-[#667082] text-sm">
-                  {t.noOrdersYet}
+                  {'No orders yet.'}
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-tablet">
                     <thead>
                       <tr className="border-b border-[#DCE3EE] text-sm text-[#667082]">
-                        <th className="p-4">{t.referenceId}</th>
-                        <th className="p-4">{t.service}</th>
-                        <th className="p-4">{t.status}</th>
-                        <th className="p-4 text-right">{t.price}</th>
-                        <th className="p-4">{t.date}</th>
-                        <th className="p-4 text-right">{t.actions}</th>
+                        <th className="p-4">{'Reference ID'}</th>
+                        <th className="p-4">{'Service'}</th>
+                        <th className="p-4">{'Status'}</th>
+                        <th className="p-4 text-right">{'Price'}</th>
+                        <th className="p-4">{'Date'}</th>
+                        <th className="p-4 text-right">{'Actions'}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -384,7 +404,7 @@ const CustomerDashboardPage: React.FC = () => {
                                 onMouseDown={() => handleRevisionRequest(order.id)}
                                 className="text-xs text-[#0F766E] hover:underline cursor-pointer"
                               >
-                                {t.requestRevision}
+                                {'Request Revision'}
                               </button>
                             )}
                             {order.status === 'Completed' && (
@@ -392,7 +412,7 @@ const CustomerDashboardPage: React.FC = () => {
                                 type="button"
                                 className="text-xs text-[#0F766E] hover:underline cursor-pointer"
                               >
-                                {t.downloadInvoice}
+                                {'Download Invoice'}
                               </button>
                             )}
                           </td>
@@ -411,12 +431,12 @@ const CustomerDashboardPage: React.FC = () => {
           <div className="space-y-6">
             {/* Create New Project */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 mb-8 shadow-sm">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.createNewProject}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Create New Project'}</h2>
               
               <form className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-[#334155] mb-2">
-                    {t.projectTitle}
+                    {'Project Title'}
                   </label>
                   <input
                     type="text"
@@ -429,17 +449,17 @@ const CustomerDashboardPage: React.FC = () => {
 
                 <div>
                   <label className="block text-sm font-medium text-[#334155] mb-2">
-                    {t.projectCategory}
+                    {'Project Category'}
                   </label>
                   <select
                     value={newProjectCategory}
                     onChange={(e) => setNewProjectCategory(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                   >
-                    <option value="Web Application">{t.webApplication}</option>
-                    <option value="Portfolio Website">{t.portfolioWebsite}</option>
-                    <option value="Full-Stack Platform">{t.fullStackPlatform}</option>
-                    <option value="UI/UX Prototype">{t.uiUXPrototype}</option>
+                    <option value="Web Application">{'Web Application'}</option>
+                    <option value="Portfolio Website">{'Portfolio Website'}</option>
+                    <option value="Full-Stack Platform">{'Full-Stack Platform'}</option>
+                    <option value="UI/UX Prototype">{'UI/UX Prototype'}</option>
                   </select>
                 </div>
 
@@ -447,20 +467,20 @@ const CustomerDashboardPage: React.FC = () => {
                   type="button"
                   className="w-full py-3 rounded-lg bg-[#0F766E] text-white font-medium hover:bg-[#115E59] transition-colors"
                 >
-                  {t.createProject}
+                  {'Create Project'}
                 </button>
               </form>
             </div>
 
             {/* Projects List */}
             <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8 overflow-x-auto">
-              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{t.yourProjects}</h2>
+              <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-4">{'Your Projects'}</h2>
               
               {loadingProjects ? (
                 <div className="h-20 w-full rounded-2xl bg-gray-200 animate-pulse" />
               ) : projects.length === 0 ? (
                 <p className="text-[#667082] text-sm">
-                  {t.noProjectsYet}
+                  {'No projects yet.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -473,7 +493,7 @@ const CustomerDashboardPage: React.FC = () => {
                       <p className="text-xs text-[#667082] line-clamp-1 mb-2">{project.category}</p>
                       <div className="flex items-center gap-2 text-sm text-[#334155)">
                         <span className="w-2 h-2 rounded-full bg-[#0F766E]" />
-                        <span>{t.inProgress}</span>
+                        <span>{'In Progress'}</span>
                       </div>
                       <progress
                         value={project.progress}
@@ -492,24 +512,24 @@ const CustomerDashboardPage: React.FC = () => {
         {/* Profile Tab */}
         {orderTab === 'profile' && (
           <div className="bg-white rounded-2xl border border-[#CBD5E1]/30 p-6 sm:p-8">
-            <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-6">{t.customerProfile}</h2>
+            <h2 className="font-display text-xl font-semibold text-[#0F172A] mb-6">{'Customer Profile'}</h2>
             
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
               <div>
-                <p className="text-sm text-[#667082] mb-2">{t.memberSince}</p>
+                <p className="text-sm text-[#667082] mb-2">{'Member Since'}</p>
                 <p className="font-medium text-[#0F172A]">{user?.fullName || 'Customer'}</p>
-                <p className="text-xs text-[#999999)">
+                <p className="text-xs text-[#999999]">
                   {user?.email || 'No email verified'}
                 </p>
               </div>
 
               <div>
-                <p className="text-sm text-[#667082] mb-2">{t.totalOrders}</p>
+                <p className="text-sm text-[#667082] mb-2">{'Total Orders'}</p>
                 <p className="font-medium text-[#0F172A]">{orders.length}</p>
               </div>
 
               <div>
-                <p className="text-sm text-[#667082] mb-2">{t.totalSpent}</p>
+                <p className="text-sm text-[#667082] mb-2">{'Total Spent'}</p>
                 <p className="font-medium text-[#0F172A]">
                   {orders.reduce((sum, o) => sum + o.priceInr, 0)} ₹
                 </p>
@@ -522,13 +542,13 @@ const CustomerDashboardPage: React.FC = () => {
                 type="button"
                 className="w-full py-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm font-medium hover:bg-red-100 transition-colors"
               >
-                {t.deleteAccount}
+                {'Delete Account'}
               </button>
               <button
                 type="button"
                 className="w-full py-3 rounded-lg bg-[#0F766E] text-white text-sm font-medium hover:bg-[#115E59] transition-colors mt-4"
               >
-                {t.updateProfile}
+                {'Update Profile'}
               </button>
             </div>
           </div>

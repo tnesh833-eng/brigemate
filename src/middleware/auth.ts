@@ -9,13 +9,21 @@ export interface AuthRequest extends Request {
   profile?: typeof profiles.$inferSelect;
 }
 
-const DEFAULT_ADMIN_EMAIL = (process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com').toLowerCase();
+const DEFAULT_ADMIN_EMAILS = String(process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com,tnesh833@gmail.com')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+
+function isConfiguredAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  return normalized !== '' && DEFAULT_ADMIN_EMAILS.includes(normalized);
+}
 
 export async function syncProfileFromToken(decoded: DecodedIdToken) {
   const uid = decoded.uid;
   const email = (decoded.email ?? '').toLowerCase();
   const displayName = decoded.name ?? '';
-  const isOwnerEmail = email !== '' && email === DEFAULT_ADMIN_EMAIL;
+  const isOwnerEmail = isConfiguredAdminEmail(email);
 
   const existing = await db.select().from(profiles).where(eq(profiles.uid, uid)).limit(1);
   if (existing.length > 0) {
