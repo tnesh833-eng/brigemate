@@ -159,14 +159,6 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate('/book-a-call')}
-                  className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl border border-[#2DD4BF]/50 bg-[#14B8A6]/12 text-[#2DD4BF] text-sm font-semibold tracking-wide hover:bg-[#14B8A6]/22 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <PhoneCall className="w-4 h-4" aria-hidden="true" />
-                  <span>{h.heroCtaBookCall}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => onNavigate('/services')}
                   className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl border border-white/25 bg-white/6 text-white text-sm font-semibold tracking-wide hover:bg-white/14 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -290,7 +282,7 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {h.serviceCards.map((svc, idx) => {
               const Icon = icons[idx] || Globe;
-              const price = servicePriceMap.get(svc.categoryParam.toLowerCase()) ?? 600;
+              const price = servicePriceMap.get(svc.categoryParam.toLowerCase()) ?? 900;
               const targetPath =
                 svc.categoryParam === 'Portfolio Development'
                   ? '/portfolio'
