@@ -130,20 +130,6 @@ export const Navigation: React.FC<NavigationProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => navigateTo('/portfolio')}
-                    className={dropdownItemClass(currentPath === '/portfolio')}
-                  >
-                    <span>{t.nav.portfolio}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('/request-project')}
-                    className={dropdownItemClass(currentPath === '/request-project')}
-                  >
-                    <span>{t.nav.buildWebsite}</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => navigateTo('/project-requirement')}
                     className={dropdownItemClass(currentPath === '/project-requirement')}
                   >
@@ -207,7 +193,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             )}
           </div>
 
-          {/* 5. About (About IDEA BRIDGE, Founder Profile) */}
+          {/* 5. About (About IdeaBridge, Founder Profile) */}
           <div
             className="relative"
             onMouseEnter={() => setOpenDropdown('about')}
@@ -348,3 +334,4 @@ export const Navigation: React.FC<NavigationProps> = ({
     </header>
   );
 };
+
