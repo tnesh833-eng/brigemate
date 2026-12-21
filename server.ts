@@ -1,4 +1,4 @@
-import 'dotenv/config';
+﻿import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
@@ -9,6 +9,41 @@ import { fileURLToPath } from 'url';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { Type } from '@google/genai';
 import { db } from './src/db/index.ts';
+
+// ==========================================
+// PAYMENT ACTIVATION DATE CONFIGURATION
+// ==========================================
+// Payments activation: 5 May 2027, 00:00 IST (Asia/Kolkata)
+// In UTC: 4 May 2027, 18:30 UTC (IST = UTC+05:30)
+const PAYMENTS_ACTIVATION_DATE_UTC = new Date('2027-05-04T18:30:00.000Z');
+
+function isPaymentsEnabled(): boolean {
+  const now = new Date();
+  return now >= PAYMENTS_ACTIVATION_DATE_UTC;
+}
+
+function getPaymentStatusMessage(): { enabled: boolean; message: string } {
+  if (isPaymentsEnabled()) {
+    return { enabled: true, message: '' };
+  }
+  const activationDate = new Date(PAYMENTS_ACTIVATION_DATE_UTC);
+  const formatted = activationDate.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return {
+    enabled: false,
+    message: `Online payments will be available from 5 May 2027. You can continue exploring our services and submitting project inquiries.`,
+  };
+}
+
+// ==========================================
+// REST OF THE SERVER SETUP
+// ==========================================
 import {
   adminNotifications,
   announcements,
@@ -110,6 +145,7 @@ import {
   sendAdminShowcaseEmail,
   sendShowcaseProjectInquiryEmail,
 } from './src/lib/email-server.ts';
+import { notifyFounder, getFounderDailySummary } from './src/lib/founder-notify.ts';
 import {
   SPREADSHEET_META,
   formatInquiryForSheet,
@@ -137,6 +173,11 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(cookieParser());
 app.use(express.json({ limit: '6mb' }));
+
+function notifyFounderSafe(payload: any) {
+  const dedupeKey = String(payload.dedupeKey || '').slice(0,300) || [payload.eventType,payload.title,payload.actorEmail||'',payload.summary||'',new Date().toISOString().slice(0,16)].join('|');
+  void notifyFounder({ ...payload, dedupeKey }).catch((e)=>console.error('Founder notify failed', e));
+}
 
 async function dispatchNotificationEmail(promise: Promise<unknown>, label: string): Promise<void> {
   const guarded = promise.catch((err) => console.error(`${label}:`, err));
@@ -320,6 +361,15 @@ app.post('/api/uploads', (req: Request, res: Response) => {
               originalName: file.originalname || 'image',
               folder: 'images',
             });
+            notifyFounderSafe({
+              eventType: 'upload',
+              title: 'Image uploaded',
+              summary: (file.originalname || 'image') + ' uploaded to Supabase storage',
+              actorName: 'Website user',
+              details: ['File: ' + (file.originalname||''), 'Type: ' + mime, 'Size: ' + file.size + ' bytes', 'Storage: supabase', 'Path: ' + uploaded.ref],
+              dashboardPath: '/admin',
+              dedupeKey: 'upload:' + uploaded.ref,
+            });
             res.status(201).json({
               url: resolveStoredUrl(uploaded.ref),
               path: uploaded.ref,
@@ -346,6 +396,15 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         }
 
         const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        notifyFounderSafe({
+          eventType: 'upload',
+          title: 'Image uploaded (fallback storage)',
+          summary: (file.originalname || 'image') + ' uploaded using fallback storage',
+          actorName: 'Website user',
+          details: ['File: ' + (file.originalname||''), 'Type: ' + mime, 'Size: ' + file.size + ' bytes', 'Storage: data-url', 'Reason: ' + (storageFallbackReason||'')],
+          dashboardPath: '/admin',
+          dedupeKey: 'upload:dataurl:' + (file.originalname||'') + ':' + file.size + ':' + Date.now(),
+        });
         res.status(201).json({
           url: dataUrl,
           name: file.originalname,
@@ -372,6 +431,15 @@ app.post('/api/uploads', (req: Request, res: Response) => {
           mimeType: file.mimetype || 'application/octet-stream',
           originalName: file.originalname || 'file',
           folder: 'docs',
+        });
+        notifyFounderSafe({
+          eventType: 'upload',
+          title: 'Document/file uploaded',
+          summary: (file.originalname || 'file') + ' uploaded to Supabase storage',
+          actorName: 'Website user',
+          details: ['File: ' + (file.originalname||''), 'Type: ' + (file.mimetype||''), 'Size: ' + file.size + ' bytes', 'Storage: supabase', 'Path: ' + uploaded.ref],
+          dashboardPath: '/admin',
+          dedupeKey: 'upload:' + uploaded.ref,
         });
         res.status(201).json({
           url: resolveStoredUrl(uploaded.ref),
@@ -1316,10 +1384,13 @@ async function handleLinkedInCallback(req: Request, res: Response) {
         .where(eq(linkedinUsers.linkedinSub, linkedinSub));
     }
 
+    if (existing.length === 0) {
+      notifyFounderSafe({ eventType:'registration', title:'New user registration', summary: fullName + ' registered via LinkedIn', actorName: fullName, actorEmail: email, details:['LinkedIn Sub: '+linkedinSub,'Role: '+role], dashboardPath:'/admin', dedupeKey:'reg:'+linkedinSub });
+    }
     await createLinkedInSession(res, linkedinSub, accessToken);
     res.status(200).type('text/html').send(renderOAuthCallbackHtml('ok', 'linkedin'));
   } catch (error) {
-    // Safe diagnostic logging — never log auth codes, tokens, cookies, Client Secret, or DB URL
+    // Safe diagnostic logging â€” never log auth codes, tokens, cookies, Client Secret, or DB URL
     const safeError = {
       name: error instanceof Error ? error.name : 'Error',
       message: error instanceof Error ? error.message : String(error),
@@ -1976,6 +2047,7 @@ app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) =
       .returning();
     const inserted: any = (insertedProjectRows as any)[0];
 
+    notifyFounderSafe({ eventType:'project_created', title:'New customer project created', summary: ((user as any).fullName || (user as any).email || 'Customer') + ' created project: ' + title, actorName: (user as any).fullName || 'Customer', actorEmail: (user as any).email, details:['Project ID: '+inserted.id,'Title: '+title,'Category: '+category], dashboardPath:'/admin', dedupeKey:'project-created:'+inserted.id });
     res.json({ project: inserted });
   } catch (error) {
     console.error('Create project failed:', error);
@@ -2016,6 +2088,7 @@ app.put('/api/projects/:id/progress', requireAuth, async (req: AuthRequest, res:
       .set({ progress, milestone, updatedAt: new Date() })
       .where(eq(customerProjects.id, Number(id)));
     
+    notifyFounderSafe({ eventType:'project_progress', title:'Project progress updated', summary: 'Project #' + id + ' progress updated to ' + progress + '%', actorName: (user as any).fullName || 'Customer', actorEmail: (user as any).email, details:['Project ID: '+id,'Progress: '+progress+'%','Milestone: '+(milestone||'N/A')], dashboardPath:'/admin', dedupeKey:'project-progress:'+id+':'+progress+':'+(milestone||'') });
     res.json({ success: true });
   } catch (error) {
     console.error('Update project progress failed:', error);
@@ -2128,7 +2201,7 @@ app.post('/api/videos/:id/comments', async (req: Request, res: Response) => {
   const videoId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
   if (!content || content.length > 1000) {
-    res.status(400).json({ error: 'Please write a comment (1–1000 characters).' });
+    res.status(400).json({ error: 'Please write a comment (1â€“1000 characters).' });
     return;
   }
 
@@ -2508,7 +2581,7 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
   const postId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
   if (!content || content.length > 1000) {
-    res.status(400).json({ error: 'Comment must be 1–1000 characters.' });
+    res.status(400).json({ error: 'Comment must be 1â€“1000 characters.' });
     return;
   }
 
@@ -2862,6 +2935,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       'Showcase admin email failed',
     );
 
+    notifyFounderSafe({ eventType:'showcase_submission', title:'New showcase project submission', summary: inserted[0].title + ' by ' + inserted[0].displayName, actorName: inserted[0].displayName, actorEmail: inserted[0].contactEmail, details:['Code: '+submissionCode,'Category: '+inserted[0].category,'Status: '+inserted[0].moderationStatus,'Institution: '+(inserted[0].institutionName||'')], dashboardPath:'/admin', dedupeKey:'showcase:'+submissionCode });
     res.status(201).json({
       id: inserted[0].id,
       submissionCode,
@@ -3016,7 +3090,7 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
 
     const websiteCategory = String(body.websiteCategory ?? '').trim();
     const projectTitle =
-      String(body.projectTitle ?? '').trim() || `${websiteCategory || 'Digital'} Project — ${name}`;
+      String(body.projectTitle ?? '').trim() || `${websiteCategory || 'Digital'} Project â€” ${name}`;
     const projectDescription = String(body.projectDescription ?? '').trim();
     const additionalRequirements = String(body.additionalRequirements ?? '').trim();
     const requiredPages = String(body.requiredPages ?? '').trim();
@@ -3080,6 +3154,9 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
         })
         .where(eq(linkedinUsers.linkedinSub, linkedinUser.linkedinSub));
     }
+
+    // Payment activation check
+    const paymentStatus = isPaymentsEnabled() ? { enabled: true, message: '' } : getPaymentStatusMessage();
 
     // Authoritative server-side order pricing & anti-duplicate evaluation
     const quote = await evaluateCustomerOrderPricing({
@@ -3161,7 +3238,7 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
         previousProjectRef: previousProjectRef.slice(0, 200),
         projectSummary: projectSummary.slice(0, 4000),
         emailDeliveryStatus: emailResult.status,
-        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (₹0)' : 'Pending Review',
+        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (â‚¹0)' : 'Pending Review',
       })
       .returning();
 
@@ -3183,10 +3260,11 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: inserted[0].inquiryCode,
       personName: inserted[0].name,
-      summary: `${inserted[0].websiteCategory} — ${inserted[0].projectTitle}`,
+      summary: `${inserted[0].websiteCategory} â€” ${inserted[0].projectTitle}`,
       isRead: false,
     });
 
+    notifyFounderSafe({ eventType:'order', title:'New service order/inquiry', summary: name + ' submitted ' + websiteCategory, actorName: name, actorEmail: email, details:['Order: '+inserted[0].inquiryCode,'Service: '+websiteCategory,'Project: '+projectTitle,'Delivery: '+(preferredDeliveryDate||'Flexible'),'Price INR: '+String(quote.calculatedPriceInr),'Free: '+String(quote.isFreeOrder)], dashboardPath:'/admin', dedupeKey:'order:'+inserted[0].inquiryCode });
     res.status(201).json({
       inquiryCode: inserted[0].inquiryCode,
       eligibilityStatus: inserted[0].eligibilityStatus,
@@ -3194,11 +3272,16 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       pricingTier: quote.pricingTier,
       calculatedPriceInr: quote.calculatedPriceInr,
       isFreeOrder: quote.isFreeOrder,
+      paymentsEnabled: paymentStatus.enabled,
+      paymentMessage: paymentStatus.message,
       emailDeliveryStatus: emailResult.status,
       emailDetail: emailResult.detail,
-      message: quote.isFreeOrder
-        ? 'Confirmed! Your First Eligible Project order is ₹0 (FREE).'
-        : `Order #${quote.orderNumberForCustomer} confirmed at ₹${quote.calculatedPriceInr}.`,
+      message: paymentStatus.enabled
+        ? (quote.isFreeOrder
+          ? 'Confirmed! Your First Eligible Project order is â‚¹0 (FREE).'
+          : `Order #${quote.orderNumberForCustomer} confirmed at â‚¹${quote.calculatedPriceInr}.`)
+        : paymentStatus.message + ' ' + (quote.isFreeOrder ? 'Order recorded as free for future payment.' : 'Order recorded. Payment will be processed when available.'),
+      paymentStatus: paymentStatus.enabled ? 'active' : 'opening_soon',
     });
   } catch (error) {
     console.error('Inquiry submission failed:', error);
@@ -3308,7 +3391,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
     );
     const serviceCategory = String(body.serviceCategory ?? body.websiteCategory ?? '').trim();
     const projectTitle =
-      String(body.projectTitle ?? '').trim() || `${serviceCategory || 'Service'} Order — ${fullName}`;
+      String(body.projectTitle ?? '').trim() || `${serviceCategory || 'Service'} Order â€” ${fullName}`;
     const serviceRequirements = String(body.serviceRequirements ?? body.projectDescription ?? '').trim();
     const additionalNotes = String(body.additionalRequirements ?? '').trim();
     const budget = String(body.budget ?? '').trim();
@@ -3430,7 +3513,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
         calculatedPriceInr: quote.calculatedPriceInr,
         projectSummary: serviceRequirements.slice(0, 500),
         emailDeliveryStatus: emailResult.status,
-        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (₹0)' : 'Pending Review',
+        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (â‚¹0)' : 'Pending Review',
         sheetsSyncStatus: 'Pending',
       })
       .returning();
@@ -3453,7 +3536,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: orderCode,
       personName: fullName,
-      summary: `${serviceCategory} — ${projectTitle}`,
+      summary: `${serviceCategory} â€” ${projectTitle}`,
       isRead: false,
     });
 
@@ -3596,6 +3679,7 @@ app.post('/api/requirements', async (req: Request, res: Response) => {
       'Requirement email dispatch failed',
     );
 
+    notifyFounderSafe({ eventType:'project_requirement', title:'New project requirement', summary: fullName + ' submitted requirement for ' + projectName, actorName: fullName, actorEmail: email, details:['Code: '+requirementCode,'Project: '+projectName,'Category: '+projectCategory,'Services: '+requiredServices.join(', '),'Budget: '+(budget||'N/A'),'Delivery: '+(expectedDeliveryDate||'Flexible')], dashboardPath:'/admin', dedupeKey:'req:'+requirementCode });
     res.status(201).json({
       id: inserted[0].id,
       customerName: fullName,
@@ -3904,7 +3988,7 @@ app.post('/api/ai/research', async (req: Request, res: Response) => {
     const paperContext = papers
       .map(
         (p: any, i: number) =>
-          `[${i + 1}] ${p.title} (${p.year}) — ${p.authors.slice(0, 3).join(', ')} — ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
+          `[${i + 1}] ${p.title} (${p.year}) â€” ${p.authors.slice(0, 3).join(', ')} â€” ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
       )
       .join('\n');
 
@@ -4084,7 +4168,7 @@ app.post('/api/ai/project-summary', async (req: Request, res: Response) => {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
-        systemInstruction: 'Produce a clean, accurate plain-text summary of the user’s exact answers without inventing new requirements.',
+        systemInstruction: 'Produce a clean, accurate plain-text summary of the userâ€™s exact answers without inventing new requirements.',
       },
     });
 
@@ -4130,7 +4214,7 @@ Audience: ${audience}
 Reference notes / uploaded file names: ${referenceMaterials || 'None provided'}
 
 STRICT RULES:
-1. Generate EXACTLY ${targetCount} slides (minimum 8, maximum 16 — NEVER exceed 16 slides).
+1. Generate EXACTLY ${targetCount} slides (minimum 8, maximum 16 â€” NEVER exceed 16 slides).
 2. Each slide must have a concise Heading, 3 to 4 SHORT crisp bullet points (no long paragraphs!), a relevant visual/diagram suggestion (visualCue), and brief speaker notes.
 3. Follow a logical arc: Title/Overview -> Context/Problem -> Solution/Architecture -> Deep Dives -> Implementation/Results -> Conclusion/Q&A.`,
       config: {
@@ -4414,7 +4498,7 @@ app.post('/api/ai/rankholder/practice', async (req: Request, res: Response) => {
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
-        contents: `Evaluate the candidate's response for independent practice (${company} style — ${jobRole}, Module: ${module}${subTrack ? `, Focus: ${subTrack}` : ''}):
+        contents: `Evaluate the candidate's response for independent practice (${company} style â€” ${jobRole}, Module: ${module}${subTrack ? `, Focus: ${subTrack}` : ''}):
 Question: ${question}
 Candidate Answer: ${userAnswer}`,
         config: {
@@ -4518,6 +4602,7 @@ app.post('/api/contact', async (req: Request, res: Response) => {
       'Contact notification email failed',
     );
 
+    notifyFounderSafe({ eventType:'contact_message', title:'New contact message', summary: name + ' sent: ' + subject, actorName: name, actorEmail: email, details:['Subject: '+subject,'Message: '+message.slice(0,300)], dashboardPath:'/admin', dedupeKey:'contact:'+email.toLowerCase()+':'+subject.slice(0,40)+':'+Date.now().toString().slice(0,-4) });
     res.status(201).json({ ok: true, message: 'Message received. Thank you for reaching out.' });
   } catch (error) {
     console.error('Contact message failed:', error);
@@ -4594,7 +4679,7 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: bookingCode,
       personName: fullName,
-      summary: `${callTopic} · ${preferredDate} (${preferredTimeSlot}) via ${meetingMode}`,
+      summary: `${callTopic} Â· ${preferredDate} (${preferredTimeSlot}) via ${meetingMode}`,
       isRead: false,
     });
 
@@ -4619,6 +4704,7 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       'Call booking email failed',
     );
 
+    notifyFounderSafe({ eventType:'call_booking', title:'New call booking', summary: fullName + ' booked ' + callTopic, actorName: fullName, actorEmail: email, details:['Code: '+bookingCode,'Topic: '+callTopic,'Date: '+preferredDate,'Slot: '+preferredTimeSlot,'Mode: '+meetingMode], dashboardPath:'/admin', dedupeKey:'call:'+bookingCode });
     res.status(201).json({
       id: inserted[0].id,
       bookingCode,
@@ -5167,7 +5253,7 @@ app.put('/api/admin/inquiries/:id', requireAdmin, async (req: AuthRequest, res: 
         .limit(1);
 
       if (existingProj.length === 0) {
-        const isFree = eligibilityStatus === 'Approved Free (₹0)';
+        const isFree = eligibilityStatus === 'Approved Free (â‚¹0)';
         const totalInr = isFree ? 0 : customPriceInr > 0 ? customPriceInr : inq.calculatedPriceInr || 900;
         const projCode = `IB-PRJ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
@@ -6074,6 +6160,55 @@ if (process.env.VERCEL) {
     process.exit(1);
   });
 }
+
+
+// Founder notification test + daily summary (Vercel Cron)
+app.post('/api/internal/founder-notify-test', async (req: Request, res: Response) => {
+  const secret = process.env['CRON_SECRET'] || '';
+  const got = String(req.headers['x-cron-secret'] || req.headers['authorization'] || '').replace(/^Bearer\s+/i,'');
+  const isAdmin = await isFirebaseAdminRequest(req);
+  if (!isAdmin && (!secret || got !== secret)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const result = await notifyFounder({
+    eventType: 'system_test',
+    title: 'Founder notification test',
+    summary: 'Manual test notification from IDEA BRIDGE production system',
+    actorName: 'System',
+    actorEmail: FOUNDER_EMAIL,
+    details: ['Triggered at: ' + new Date().toISOString(), 'Environment: ' + (process.env['VERCEL'] ? 'vercel' : 'local')],
+    dashboardPath: '/admin',
+    dedupeKey: 'test:' + Date.now(),
+  } as any);
+  res.json({ ok: true, result });
+});
+
+app.all('/api/cron/founder-daily-summary', async (req: Request, res: Response) => {
+  const secret = process.env['CRON_SECRET'] || '';
+  const auth = String(req.headers['authorization'] || '').replace(/^Bearer\s+/i,'');
+  const isVercelCron = String(req.headers['x-vercel-cron'] || '') === '1';
+  const isAdmin = await isFirebaseAdminRequest(req);
+  if (!isAdmin && !isVercelCron && (!secret || auth !== secret)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const now = new Date();
+  const untilIso = now.toISOString();
+  const sinceIso = new Date(now.getTime() - 24*60*60*1000).toISOString();
+  const summary = await getFounderDailySummary(sinceIso, untilIso);
+  const details = Object.entries(summary.totals).map(([k,v]) => k + ': ' + String(v));
+  const result = await notifyFounder({
+    eventType: 'daily_summary',
+    title: 'Daily activity summary (last 24h)',
+    summary: 'Automated IDEA BRIDGE daily activity summary',
+    actorName: 'System',
+    details: ['Window: ' + sinceIso + ' to ' + untilIso, ...details],
+    dashboardPath: '/admin',
+    dedupeKey: 'daily-summary:' + untilIso.slice(0,10),
+  } as any);
+  res.json({ ok: true, window: { sinceIso, untilIso }, totals: summary.totals, result });
+});
 
 export default app;
 export { isValidHttpUrl };

@@ -171,7 +171,7 @@ async function sendWithSendgrid(apiKey: string, mail: OutgoingMail): Promise<Del
   }
 }
 
-async function deliverEmail(mail: OutgoingMail): Promise<DeliveryResult> {
+export async function deliverEmail(mail: OutgoingMail): Promise<DeliveryResult> {
   if (!mail.to) {
     return { ok: false, configured: false, provider: 'none', error: 'Missing recipient email' };
   }
@@ -538,4 +538,106 @@ export async function sendAdminContactEmail(
   if (result.ok) return { status: 'Sent' };
   if (!result.configured) return { status: 'Saved (In-App Notification Active)' };
   return { status: 'Delivery Failed (Saved in DB)' };
+}
+
+const FOUNDER_NOTIFICATION_EMAIL = (process.env['FOUNDER_NOTIFICATION_EMAIL'] || process.env['FOUNDER_EMAIL'] || FOUNDER_EMAIL).trim();
+const sentDedupe = new Map<string, number>();
+
+function shouldSendDedupe(key: string, windowMs = 5 * 60 * 1000): boolean {
+  const now = Date.now();
+  const prev = sentDedupe.get(key) || 0;
+  if (now - prev < windowMs) return false;
+  sentDedupe.set(key, now);
+  // small cleanup
+  if (sentDedupe.size > 500) {
+    for (const [k, ts] of sentDedupe.entries()) {
+      if (now - ts > windowMs) sentDedupe.delete(k);
+    }
+  }
+  return true;
+}
+
+export async function notifyFounderEvent(params: {
+  event: string;
+  subject: string;
+  lines: string[];
+  dedupeKey?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; reason?: string }> {
+  const to = FOUNDER_NOTIFICATION_EMAIL;
+  if (!to) return { ok: false, reason: 'missing_founder_email' };
+
+  const dedupeKey = params.dedupeKey || (params.event + ':' + params.subject);
+  if (!shouldSendDedupe(dedupeKey)) {
+    return { ok: false, skipped: true, reason: 'duplicate' };
+  }
+
+  const mail = {
+    to,
+    subject: ('[IdeaBridge Founder Alert] ' + params.subject).slice(0, 180),
+    text: [
+      'Event: ' + params.event,
+      'Time: ' + new Date().toISOString(),
+      '',
+      ...params.lines,
+    ].join('\n'),
+  };
+
+  let lastErr = '';
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const result = await deliverEmail(mail);
+    if (result.ok) return { ok: true };
+    lastErr = result.error || result.provider || 'unknown';
+    if (!result.configured) return { ok: false, reason: 'email_not_configured' };
+    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1000));
+  }
+  console.error('Founder notification failed after retries:', params.event, lastErr);
+  return { ok: false, reason: lastErr || 'failed' };
+}
+
+
+export interface FounderActivityEmailPayload {
+  eventType: string;
+  title: string;
+  summary: string;
+  actorName?: string;
+  actorEmail?: string;
+  details?: string[];
+  dashboardPath?: string;
+  occurredAt?: string;
+  dedupeKey?: string;
+}
+
+export async function sendFounderActivityEmail(payload: FounderActivityEmailPayload): Promise<DeliveryResult & {dedupeKey:string}> {
+  const recipient = FOUNDER_EMAIL;
+  const base = (process.env['PUBLIC_SITE_URL'] || process.env['SITE_URL'] || 'https://ideabridge-mate.vercel.app').replace(/\/$/, '');
+  const dashboardUrl = payload.dashboardPath ? (payload.dashboardPath.startsWith('http') ? payload.dashboardPath : base + payload.dashboardPath) : base + '/admin';
+  const when = payload.occurredAt || new Date().toISOString();
+  const lines = [
+    'IDEA BRIDGE Founder Notification',
+    '',
+    'Event: ' + payload.eventType,
+    'Title: ' + payload.title,
+    'Time: ' + when,
+    payload.actorName ? 'Actor: ' + payload.actorName : '',
+    payload.actorEmail ? 'Actor Email: ' + payload.actorEmail : '',
+    payload.summary ? 'Summary: ' + payload.summary : '',
+    '',
+    ...(payload.details && payload.details.length ? ['Details:', ...payload.details.map(d=>'- ' + d), ''] : []),
+    'Dashboard: ' + dashboardUrl,
+    '',
+    'This is an automated IDEA BRIDGE activity notification.',
+  ].filter(Boolean);
+  const dedupeKey = payload.dedupeKey || (payload.eventType + ':' + payload.title + ':' + payload.summary + ':' + when.slice(0,16));
+  let last: DeliveryResult = {ok:false, configured:false, provider:'none', error:'not attempted'};
+  for (let attempt=1; attempt<=3; attempt++) {
+    last = await deliverEmail({
+      to: recipient,
+      subject: ('[IDEA BRIDGE] ' + payload.eventType + ': ' + payload.title).slice(0,180),
+      text: lines.join('\n'),
+    });
+    if (last.ok) return { ...last, dedupeKey };
+    if (!last.configured) return { ...last, dedupeKey };
+    await new Promise(r=>setTimeout(r, attempt*700));
+  }
+  return { ...last, dedupeKey };
 }
