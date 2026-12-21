@@ -1,196 +1,245 @@
-import { getGeminiClient } from './gemini-server.ts';
+﻿import { getGeminiClient } from './gemini-server.ts';
 
-/**
- * Message payload for AI chat completion
- */
 export interface ChatMessagePayload {
   role: 'user' | 'assistant' | 'system';
   content: string;
 }
 
-/**
- * Options for AI completion
- */
 export interface AiCompletionOptions {
   systemPrompt?: string;
   messages: ChatMessagePayload[];
   temperature?: number;
   maxTokens?: number;
-  language?: 'en' | 'ta' | 'ta-latn'; // English, Tamil, or Tanglish (Latin script Tamil)
+  language?: 'en' | 'ta' | 'ta-latn';
 }
 
-/**
- * Result from AI completion
- */
 export interface AiCompletionResult {
   text: string;
-  provider: 'openai' | 'gemini' | 'error';
+  provider: 'openai' | 'gemini' | 'groq' | 'error';
   model: string;
   language: 'en' | 'ta' | 'ta-latn';
 }
 
-/**
- * Executes an AI completion using OpenAI API as primary,
- * with seamless fallback to Google Gemini.
- * Uses the official OpenAI SDK pattern with proper JSON parsing.
- */
-export async function callAiCompletion(options: AiCompletionOptions): Promise<AiCompletionResult> {
-  const openAiKey = process.env['OPENAI_API_KEY']?.trim();
-  const openAiModel = process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini';
-  const language = options.language || 'en';
+type ProviderName = 'openai' | 'gemini' | 'groq';
 
-  const systemPrompt = options.systemPrompt ||
-    'You are BridgeMate, an expert AI project & research assistant. ' +
-    'Help with projects, coding, research, internships, scholarships, and hackathons. ' +
-    'Respond clearly and practically.';
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
 
-  const langInstruction = language === 'ta'
-    ? 'Reply in Tamil (keep technical terms clear).'
-    : language === 'ta-latn'
-      ? 'Reply in Tanglish (Tamil meaning written in English letters).'
-      : 'Reply in English.';
+let geminiModelsCache: { at: number; models: string[] } | null = null;
+const GEMINI_MODELS_TTL_MS = 10 * 60 * 1000;
 
-  const instructions = systemPrompt + '\n\nLanguage instruction: ' + langInstruction +
-    '\nIf the user asks in Tamil, answer in Tamil. If the user asks in Tanglish, answer in Tanglish. If the user asks in English, answer in English.';
-
-  const input = options.messages
-    .filter((m) => m && typeof m.content === 'string' && m.content.trim())
-    .map((m) => ({ role: m.role, content: m.content.trim() }));
-
-  if (input.length === 0) {
-    throw new Error('AI request is missing message content.');
+function getProviderPriority(): ProviderName[] {
+  const raw = String(process.env['AI_PROVIDER_PRIORITY'] || process.env['AI_PROVIDER'] || 'openai,gemini,groq')
+    .toLowerCase()
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: ProviderName[] = [];
+  for (const p of raw) {
+    if ((p === 'openai' || p === 'gemini' || p === 'groq') && !out.includes(p)) out.push(p);
   }
+  for (const p of ['openai','gemini','groq'] as ProviderName[]) if (!out.includes(p)) out.push(p);
+  return out;
+}
 
-  const buildSanitizedOpenAiError = async (res: Response) => {
-    const contentType = res.headers.get('content-type') || '';
-    let payload: any = {};
-    if (contentType.includes('application/json')) {
-      payload = await res.json().catch(() => ({}));
-    } else {
-      const text = await res.text().catch(() => '');
-      payload = { error: { message: text.slice(0, 200) } };
-    }
-    const err = payload?.error || {};
-    const code = String(err.code || '');
-    const type = String(err.type || '');
-    const rawMessage = String(err.message || '').trim();
-    const status = res.status;
-    let message = rawMessage || ('OpenAI request failed (HTTP ' + status + ').');
-    if (status === 401 || status === 403 || code === 'invalid_api_key') {
-      message = 'OpenAI authentication failed (HTTP ' + status + ', code: ' + (code || 'auth_error') + '). Verify OPENAI_API_KEY on the server.';
-    } else if (status === 429 && (code === 'insufficient_quota' || type === 'insufficient_quota' || /credit balance|quota/i.test(rawMessage))) {
-      message = 'OpenAI billing/quota error (HTTP 429, code: insufficient_quota). Credit balance exhausted or quota unavailable. Add credits or use a funded key.';
-    } else if (status === 429) {
-      message = 'OpenAI rate limit reached (HTTP 429' + (code ? ', code: ' + code : '') + '). Retry shortly.';
-    } else if (status === 400 && /model/i.test(rawMessage + ' ' + code)) {
-      message = 'OpenAI model error (HTTP 400' + (code ? ', code: ' + code : '') + '): configured model is invalid or inaccessible (' + openAiModel + ').';
-    } else if (status === 404 && /model/i.test(rawMessage + ' ' + code)) {
-      message = 'OpenAI model not found/accessible (HTTP 404' + (code ? ', code: ' + code : '') + '): ' + openAiModel + '.';
-    } else if (status >= 500) {
-      message = 'OpenAI service error (HTTP ' + status + '). Try again later.';
-    } else if (code || type) {
-      message = 'OpenAI error (HTTP ' + status + (code ? ', code: ' + code : '') + (type ? ', type: ' + type : '') + ').';
-    }
-    const e: any = new Error(message);
-    e.code = code; e.type = type; e.status = status;
-    return e;
-  };
+function isRetryableProviderError(err: any): boolean {
+  const status = Number(err?.status || 0);
+  const code = String(err?.code || '').toLowerCase();
+  const type = String(err?.type || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  if ([401,402,403,404,408,409,429,500,502,503,504].includes(status)) return true;
+  if (/(insufficient_quota|credit_balance_exhausted|rate_limit|overloaded|unavailable|timeout|model|not found|auth|api key|billing)/i.test(code + ' ' + type + ' ' + msg)) return true;
+  return false;
+}
 
-  const extractResponsesText = (data: any): string => {
-    if (typeof data?.output_text === 'string' && data.output_text.trim()) return data.output_text.trim();
-    const parts: string[] = [];
-    const output = Array.isArray(data?.output) ? data.output : [];
-    for (const item of output) {
-      const content = Array.isArray(item?.content) ? item.content : [];
-      for (const c of content) {
-        if (typeof c?.text === 'string' && c.text.trim()) parts.push(c.text.trim());
-        else if (typeof c?.output_text === 'string' && c.output_text.trim()) parts.push(c.output_text.trim());
-        else if (typeof c?.content === 'string' && c.content.trim()) parts.push(c.content.trim());
-      }
-      if (typeof item?.text === 'string' && item.text.trim()) parts.push(item.text.trim());
-    }
-    return parts.join('\n').trim();
-  };
-
-  // 1. Primary: OpenAI Responses API (official)
-  if (openAiKey) {
-    const modelCandidates = Array.from(new Set([openAiModel, 'gpt-4o-mini'].filter(Boolean)));
-    let lastErr: any = null;
-    for (const modelName of modelCandidates) {
-      try {
-        const res = await fetch('https://api.openai.com/v1/responses', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer ' + openAiKey,
-          },
-          body: JSON.stringify({
-            model: modelName,
-            instructions,
-            input,
-            temperature: options.temperature ?? 0.7,
-            max_output_tokens: options.maxTokens ?? 1024,
-          }),
-        });
-
-        if (!res.ok) {
-          const err = await buildSanitizedOpenAiError(res);
-          if ((res.status === 400 || res.status === 404) && /model/i.test(String((err as any).code || '') + ' ' + err.message) && /invalid|not found|inaccessible/i.test(err.message)) {
-            lastErr = err;
-            continue;
-          }
-          throw err;
-        }
-
-        const data = await res.json().catch(() => ({}));
-        const text = extractResponsesText(data);
-        if (!text) {
-          throw new Error('OpenAI Responses API returned an empty response.');
-        }
-
-        return { text, provider: 'openai', model: modelName, language };
-      } catch (e) {
-        lastErr = e instanceof Error ? e : new Error(String(e));
-        if (/model/i.test(lastErr.message) && /invalid|not found|inaccessible/i.test(lastErr.message)) {
-          continue;
-        }
-        throw lastErr;
-      }
-    }
-    if (lastErr) throw lastErr;
+function buildSanitizedProviderError(provider: string, status: number, payload: any, fallbackModel?: string): any {
+  const err = payload?.error || payload || {};
+  const code = String(err.code || err.status || '');
+  const type = String(err.type || '');
+  const rawMessage = String(err.message || '').trim();
+  let message = rawMessage || (provider + ' request failed (HTTP ' + status + ').');
+  if (status === 401 || status === 403 || /invalid_api_key|auth/i.test(code + ' ' + rawMessage)) {
+    message = provider + ' authentication failed (HTTP ' + status + (code ? ', code: ' + code : '') + '). Verify server API key configuration.';
+  } else if (status === 429 && (/insufficient_quota|credit_balance_exhausted|quota|credit/i.test(code + ' ' + type + ' ' + rawMessage))) {
+    message = provider + ' billing/quota error (HTTP 429' + (code ? ', code: ' + code : '') + '). Credits/quota unavailable.';
+  } else if (status === 429) {
+    message = provider + ' rate limit reached (HTTP 429' + (code ? ', code: ' + code : '') + ').';
+  } else if ((status === 400 || status === 404) && /model|not found/i.test(code + ' ' + rawMessage)) {
+    message = provider + ' model error (HTTP ' + status + (code ? ', code: ' + code : '') + '): model unavailable' + (fallbackModel ? ' (' + fallbackModel + ')' : '') + '.';
+  } else if (status >= 500) {
+    message = provider + ' service error (HTTP ' + status + '). Temporary/unavailable.';
+  } else if (code || type) {
+    message = provider + ' error (HTTP ' + status + (code ? ', code: ' + code : '') + (type ? ', type: ' + type : '') + ').';
   }
+  const e: any = new Error(message);
+  e.code = code; e.type = type; e.status = status; e.provider = provider;
+  return e;
+}
 
-  // 2. Gemini fallback (only real responses; no fake replies)
+async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+  if (geminiModelsCache && Date.now() - geminiModelsCache.at < GEMINI_MODELS_TTL_MS) return geminiModelsCache.models;
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?key=' + encodeURIComponent(apiKey));
+    if (!res.ok) throw new Error('ListModels failed ' + res.status);
+    const data: any = await res.json().catch(() => ({}));
+    const names = (Array.isArray(data?.models) ? data.models : [])
+      .filter((m: any) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m: any) => String(m.name || '').replace(/^models\//, ''))
+      .filter((name: string) => !!name && !/embedding|image|tts|transcribe|banan|lyria|veo|computer-use/i.test(name));
+    const preferred = ['gemini-flash-latest','gemini-flash-lite-latest','gemini-2.5-flash','gemini-2.5-flash-lite','gemini-2.0-flash','gemini-2.0-flash-lite'];
+    const ordered = [...preferred.filter((m: string) => names.includes(m)), ...names.filter((m: string) => !preferred.includes(m))];
+    const finalList = ordered.length > 0 ? ordered : GEMINI_FALLBACK_MODELS;
+    geminiModelsCache = { at: Date.now(), models: finalList };
+    return finalList;
+  } catch {
+    return GEMINI_FALLBACK_MODELS;
+  }
+}
+
+function extractResponsesText(data: any): string {
+  if (typeof data?.output_text === 'string' && data.output_text.trim()) return data.output_text.trim();
+  const parts: string[] = [];
+  const output = Array.isArray(data?.output) ? data.output : [];
+  for (const item of output) {
+    const content = Array.isArray(item?.content) ? item.content : [];
+    for (const c of content) {
+      if (typeof c?.text === 'string' && c.text.trim()) parts.push(c.text.trim());
+      else if (typeof c?.output_text === 'string' && c.output_text.trim()) parts.push(c.output_text.trim());
+      else if (typeof c?.content === 'string' && c.content.trim()) parts.push(c.content.trim());
+    }
+    if (typeof item?.text === 'string' && item.text.trim()) parts.push(item.text.trim());
+  }
+  return parts.join('\n').trim();
+}
+
+async function callOpenAI(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
+  const key = process.env['OPENAI_API_KEY']?.trim();
+  if (!key) throw Object.assign(new Error('OpenAI not configured (missing OPENAI_API_KEY).'), { status: 400, code: 'missing_api_key', provider: 'openai' });
+  const configured = process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini';
+  const models = Array.from(new Set([configured, 'gpt-4o-mini'].filter(Boolean)));
+  let lastErr: any = null;
+  for (const modelName of models) {
+    const res = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model: modelName, instructions, input, temperature: options.temperature ?? 0.7, max_output_tokens: options.maxTokens ?? 1024 }),
+    });
+    if (!res.ok) {
+      const payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
+      const err = buildSanitizedProviderError('OpenAI', res.status, payload, modelName);
+      lastErr = err;
+      if ((res.status === 400 || res.status === 404) && /model/i.test(err.message)) continue;
+      throw err;
+    }
+    const data: any = await res.json().catch(() => ({}));
+    const text = extractResponsesText(data);
+    if (!text) throw Object.assign(new Error('OpenAI Responses API returned an empty response.'), { status: 502, provider: 'openai' });
+    return { text, provider: 'openai', model: modelName, language };
+  }
+  throw lastErr || Object.assign(new Error('OpenAI request failed.'), { provider: 'openai' });
+}
+
+async function callGemini(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
+  const key = process.env['GEMINI_API_KEY']?.trim();
+  if (!key) throw Object.assign(new Error('Gemini not configured (missing GEMINI_API_KEY).'), { status: 400, code: 'missing_api_key', provider: 'gemini' });
   const gemini = getGeminiClient();
+  const configured = process.env['GEMINI_MODEL']?.trim();
+  const discovered = await discoverGeminiModels(key);
+  const candidates = Array.from(new Set([configured, ...discovered, ...GEMINI_FALLBACK_MODELS].filter(Boolean) as string[]));
   const contents = input.map((m) => (m.role === 'user' ? 'User' : 'Assistant') + ': ' + m.content).join('\n\n');
-  const candidateModels = ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-1.0-flash'];
-  let lastGeminiErr: unknown = null;
-  for (const modelName of candidateModels) {
+  let lastErr: any = null;
+  for (const modelName of candidates) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await gemini.models.generateContent({
           model: modelName,
           contents: contents || 'Hello',
-          config: {
-            systemInstruction: instructions,
-            temperature: options.temperature ?? 0.7,
-            maxOutputTokens: options.maxTokens ?? 1024,
-          },
+          config: { systemInstruction: instructions, temperature: options.temperature ?? 0.7, maxOutputTokens: options.maxTokens ?? 1024 },
         });
         const text = String((response as any)?.text || '').trim();
         if (text) return { text, provider: 'gemini', model: modelName, language };
-      } catch (e) {
-        lastGeminiErr = e;
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+        lastErr = Object.assign(new Error('Gemini returned an empty response.'), { status: 502, provider: 'gemini', code: 'empty_response' });
+      } catch (e: any) {
+        const msg = String(e?.message || e || '');
+        const status = Number(e?.status || (msg.match(/"code":(\d+)/)?.[1] || 0));
+        const code = msg.match(/"status":"([^"]+)"/)?.[1] || '';
+        lastErr = buildSanitizedProviderError('Gemini', status || 500, { error: { message: msg.slice(0, 240), code } }, modelName);
+        if (status === 404 || /not found|not supported/i.test(msg)) break; // try next model
+        if (status === 429 || status >= 500) { if (attempt === 0) { await new Promise(r=>setTimeout(r, 500)); continue; } break; }
+        break;
       }
     }
   }
+  throw lastErr || Object.assign(new Error('Gemini request failed.'), { provider: 'gemini' });
+}
 
-  if (!openAiKey) {
-    throw new Error('No AI provider is configured. Set OPENAI_API_KEY on the server.');
+async function callGroq(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
+  const key = process.env['GROQ_API_KEY']?.trim();
+  if (!key) throw Object.assign(new Error('Groq not configured (missing GROQ_API_KEY).'), { status: 400, code: 'missing_api_key', provider: 'groq' });
+  const modelName = process.env['GROQ_MODEL']?.trim() || 'llama-3.1-8b-instant';
+  const messages = [{ role: 'system', content: instructions }, ...input.map((m)=>({ role: m.role, content: m.content }))];
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ model: modelName, messages, temperature: options.temperature ?? 0.7, max_tokens: options.maxTokens ?? 1024 }),
+  });
+  if (!res.ok) {
+    const payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
+    throw buildSanitizedProviderError('Groq', res.status, payload, modelName);
   }
-  const geminiMsg = lastGeminiErr instanceof Error ? lastGeminiErr.message : String(lastGeminiErr || '');
-  throw new Error('AI provider unavailable.' + (geminiMsg ? ' Gemini fallback also failed.' : ''));
+  const data: any = await res.json().catch(() => ({}));
+  const text = String(data?.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw Object.assign(new Error('Groq returned an empty response.'), { status: 502, provider: 'groq' });
+  return { text, provider: 'groq', model: modelName, language };
+}
+
+export async function callAiCompletion(options: AiCompletionOptions): Promise<AiCompletionResult> {
+  const language = options.language || 'en';
+  const systemPrompt = options.systemPrompt ||
+    'You are BridgeMate, an expert AI project & research assistant. ' +
+    'Help with projects, coding, research, internships, scholarships, and hackathons. ' +
+    'Respond clearly and practically.';
+  const langInstruction = language === 'ta'
+    ? 'Reply in Tamil (keep technical terms clear).'
+    : language === 'ta-latn'
+      ? 'Reply in Tanglish (Tamil meaning written in English letters).'
+      : 'Reply in English.';
+  const instructions = systemPrompt + '\n\nLanguage instruction: ' + langInstruction +
+    '\nIf the user asks in Tamil, answer in Tamil. If the user asks in Tanglish, answer in Tanglish. If the user asks in English, answer in English.';
+  const input = options.messages
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.trim() }));
+  if (input.length === 0) throw new Error('AI request is missing message content.');
+
+  const priority = getProviderPriority();
+  const errors: any[] = [];
+  for (const provider of priority) {
+    try {
+      if (provider === 'openai') return await callOpenAI(options, instructions, input, language);
+      if (provider === 'gemini') return await callGemini(options, instructions, input, language);
+      if (provider === 'groq') return await callGroq(options, instructions, input, language);
+    } catch (e: any) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      (err as any).provider = (err as any).provider || provider;
+      errors.push(err);
+      // continue to next provider on retryable/config/quota/model errors
+      if (!isRetryableProviderError(err)) {
+        // still try next provider for robustness
+      }
+      continue;
+    }
+  }
+
+  const summary = errors.map((e: any) => ((e.provider || 'provider') + ': ' + e.message)).join(' | ');
+  const last: any = errors[errors.length - 1] || new Error('No AI provider available.');
+  const out: any = new Error('All AI providers failed. ' + summary);
+  out.code = last.code; out.type = last.type; out.status = last.status; out.provider = last.provider;
+  throw out;
 }
 
 /**
