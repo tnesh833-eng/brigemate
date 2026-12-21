@@ -1313,7 +1313,11 @@ app.post('/api/visit', async (req: Request, res: Response) => {
 
 app.get('/api/bootstrap', async (_req: Request, res: Response) => {
   try {
-    await ensureBaselineSeed();
+    try {
+      await ensureBaselineSeed();
+    } catch (e) {
+      console.warn('Bootstrap seed warning:', e);
+    }
     const settings = await getSettingsMap();
 
     let categories: any[] = [];
@@ -5919,3 +5923,7 @@ if (process.env.VERCEL) {
 
 export default app;
 export { isValidHttpUrl };
+/ /   G l o b a l   e r r o r   h a n d l e r s   f o r   s e r v e r l e s s   f u n c t i o n   s t a b i l i t y  
+ p r o c e s s . o n ( ' u n h a n d l e d R e j e c t i o n ' ,   ( r e a s o n )   = >   {   c o n s o l e . e r r o r ( ' U n h a n d l e d   P r o m i s e   R e j e c t i o n : ' ,   r e a s o n ) ;   } ) ;  
+ p r o c e s s . o n ( ' u n c a u g h t E x c e p t i o n ' ,   ( e r r )   = >   {   c o n s o l e . e r r o r ( ' U n c a u g h t   E x c e p t i o n : ' ,   e r r ) ;   } ) ;  
+ 
