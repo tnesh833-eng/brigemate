@@ -179,35 +179,6 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
-
-async function uploadToSupabaseStorageIfConfigured(fileBuffer: Buffer, mimeType: string, originalName: string): Promise<string | null> {
-  const supabaseUrl = (process.env['SUPABASE_URL'] || '').replace(/\/$/, '');
-  const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'] || process.env['SUPABASE_SERVICE_KEY'] || process.env['SUPABASE_ANON_KEY'] || '';
-  const bucket = process.env['SUPABASE_STORAGE_BUCKET'] || 'uploads';
-  if (!supabaseUrl || !serviceKey) return null;
-  try {
-    const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'upload';
-    const objectPath = `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`;
-    const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${objectPath}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${serviceKey}`,
-        'Content-Type': mimeType || 'application/octet-stream',
-        'x-upsert': 'true',
-      },
-      body: fileBuffer,
-    });
-    if (!uploadRes.ok) {
-      const text = await uploadRes.text().catch(() => '');
-      console.warn('Supabase storage upload failed:', uploadRes.status, text.slice(0, 200));
-      return null;
-    }
-    return `${supabaseUrl}/storage/v1/object/public/${encodeURIComponent(bucket)}/${objectPath}`;
-  } catch (err) {
-    console.warn('Supabase storage upload error:', err);
-    return null;
-  }
-}
 app.post('/api/uploads', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`upload:${ip}`, 30, 60_000)) {
@@ -215,7 +186,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
     return;
   }
 
-  uploadMiddleware.single('file')(req, res, async (err: unknown) => {
+  uploadMiddleware.single('file')(req, res, (err: unknown) => {
     if (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'File upload rejected.',
@@ -267,7 +238,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
       return;
     }
 
-    // For images, prefer Supabase Storage when configured; fall back to persistent data URL.
+    // For images, return a persistent data URL (works on Vercel/serverless and survives redeploys).
     if (isImage || kind === 'image') {
       try {
         const buf = fs.readFileSync(file.path);
@@ -275,16 +246,12 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
           ? file.mimetype
           : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-
-        const storedUrl = await uploadToSupabaseStorageIfConfigured(buf, mime, file.originalname);
-        const url = storedUrl || `data:${mime};base64,${buf.toString('base64')}`;
-
+        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
         res.status(201).json({
-          url,
+          url: dataUrl,
           name: file.originalname,
           size: file.size,
           mimeType: mime,
-          storage: storedUrl ? 'supabase' : 'data-url',
         });
         return;
       } catch {
@@ -293,13 +260,6 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         return;
       }
     }
-
-    res.status(201).json({
-      url: `/uploads/${file.filename}`,
-      name: file.originalname,
-      size: file.size,
-      mimeType: file.mimetype,
-    });
   });
 });
 
@@ -747,6 +707,7 @@ app.get('/api/showcase/trending', async (req: Request, res: Response) => {
   }
 });
 
+
 // Simple in-memory sliding-window rate limiter for public write endpoints
 const rateLimitMap = new Map<string, number[]>();
 function checkRateLimit(key: string, maxRequests = 20, windowMs = 60_000): boolean {
@@ -913,6 +874,16 @@ function isNonExpired(expiresAt: string): boolean {
   return parsed >= todayEnd.getTime();
 }
 
+function getConfiguredAdminEmails(): string[] {
+  const raw = String(process.env['ADMIN_EMAILS'] || process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com,tnesh833@gmail.com');
+  return raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+function isConfiguredAdminEmail(email: string | undefined | null): boolean {
+  const normalized = String(email || '').trim().toLowerCase();
+  return normalized !== '' && getConfiguredAdminEmails().includes(normalized);
+}
+
 async function isFirebaseAdminRequest(req: Request): Promise<boolean> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
@@ -920,8 +891,7 @@ async function isFirebaseAdminRequest(req: Request): Promise<boolean> {
   if (!token) return false;
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    const defaultAdmin = (process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com').toLowerCase();
-    if ((decoded.email ?? '').toLowerCase() === defaultAdmin) return true;
+    if (isConfiguredAdminEmail(decoded.email)) return true;
     const rows = await db
       .select({ role: profiles.role })
       .from(profiles)
@@ -1175,8 +1145,7 @@ async function handleLinkedInCallback(req: Request, res: Response) {
       'LinkedIn Member';
     const avatarUrl = sanitizeHttpUrl(profile.picture || '');
 
-    const adminEmail = (process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com').toLowerCase();
-    const role = email.toLowerCase() === adminEmail ? 'admin' : 'member';
+    const role = isConfiguredAdminEmail(email) ? 'admin' : 'member';
 
     const existing = await db
       .select()
@@ -3526,7 +3495,7 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
     const assistantName = settings.aiAgentSettings.assistantName || 'BridgeMate';
     const langInstruction =
       language === 'ta'
-        ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (à®¤à®®à®¿à®´à¯) with English technical terms preserved where helpful.'
+        ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (தமிழ்) with English technical terms preserved where helpful.'
         : 'Answer in clear, professional English. Support Tamil when the user asks or uses Tamil words.';
 
     const systemPrompt = `You are ${assistantName}, the built-in AI assistant for IdeaBridge (founded by Tharunesh Sakthikumar). You behave like a powerful ChatGPT-style assistant: helpful, clear, accurate, and fast.
@@ -3960,7 +3929,7 @@ app.post('/api/ai/project-summary', async (req: Request, res: Response) => {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
-        systemInstruction: 'Produce a clean, accurate plain-text summary of the userâ€™s exact answers without inventing new requirements.',
+        systemInstruction: 'Produce a clean, accurate plain-text summary of the user’s exact answers without inventing new requirements.',
       },
     });
 
@@ -5943,8 +5912,7 @@ async function startServer() {
 
 if (process.env.VERCEL) {
   mountSpaStatic();
-  // Export Express app for Vercel serverless function handling
-  module.exports = app;
+  // ESM default export is used for Vercel.
 } else {
   startServer().catch((err) => {
     console.error('Fatal server startup error:', err);

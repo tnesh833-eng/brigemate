@@ -99,28 +99,30 @@ export async function ensureBaselineSeed(): Promise<void> {
         .onConflictDoNothing({ target: opportunityCategories.slug });
     }
 
-    // Keep the 6 specified IDEA BRIDGE Service Categories active
-    const keptSlugs = DEFAULT_SERVICES.map((s) => s.slug);
-    await db
-      .update(services)
-      .set({ isActive: false, updatedAt: new Date() })
-      .where(notInArray(services.slug, keptSlugs));
-
-    for (const svc of DEFAULT_SERVICES) {
+    // Only enforce default service list when explicitly configured.
+    if (DEFAULT_SERVICES.length > 0) {
+      const keptSlugs = DEFAULT_SERVICES.map((s) => s.slug);
       await db
-        .insert(services)
-        .values(svc)
-        .onConflictDoUpdate({
-          target: services.slug,
-          set: {
-            title: svc.title,
-            description: svc.description,
-            deliverables: svc.deliverables,
-            eligibleForFreeFirst: svc.eligibleForFreeFirst,
-            sortOrder: svc.sortOrder,
-            isActive: true,
-          },
-        });
+        .update(services)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(notInArray(services.slug, keptSlugs));
+
+      for (const svc of DEFAULT_SERVICES) {
+        await db
+          .insert(services)
+          .values(svc)
+          .onConflictDoUpdate({
+            target: services.slug,
+            set: {
+              title: svc.title,
+              description: svc.description,
+              deliverables: svc.deliverables,
+              eligibleForFreeFirst: svc.eligibleForFreeFirst,
+              sortOrder: svc.sortOrder,
+              isActive: true,
+            },
+          });
+      }
     }
 
     const defaults: Array<{ key: string; value: Record<string, unknown> }> = [
