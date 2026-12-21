@@ -7,8 +7,6 @@ import {
   DEFAULT_FOUNDER_PUBLIC_PROFILE,
   DEFAULT_HOMEPAGE_CONFIG,
   DEFAULT_SITE_CONFIG,
-  DEFAULT_CATEGORIES,
-  DEFAULT_STUDENT_OPPORTUNITIES,
 } from '../lib/defaults.ts';
 
 export {
@@ -17,12 +15,10 @@ export {
   DEFAULT_FOUNDER_PUBLIC_PROFILE,
   DEFAULT_HOMEPAGE_CONFIG,
   DEFAULT_SITE_CONFIG,
-  DEFAULT_CATEGORIES,
-  DEFAULT_STUDENT_OPPORTUNITIES,
 };
 
-export { ensureBaselineSeed };
-
+const DEFAULT_SERVICES = [];
+const DEFAULT_SITE_SETTINGS = [];
 let hasSeededInProcess = false;
 
 export const DEFAULT_CATEGORIES = [
@@ -89,6 +85,11 @@ export const DEFAULT_STUDENT_OPPORTUNITIES = [
 
 export async function ensureBaselineSeed(): Promise<void> {
   if (hasSeededInProcess) return;
+  // Never auto-seed a real configured database (Supabase/production). Preserve existing data.
+  if (process.env['DATABASE_URL'] || process.env['SQL_HOST']) {
+    hasSeededInProcess = true;
+    return;
+  }
   try {
     // Seed opportunity categories
     for (const cat of DEFAULT_CATEGORIES) {

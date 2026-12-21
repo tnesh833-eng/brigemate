@@ -179,6 +179,35 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
+
+async function uploadToSupabaseStorageIfConfigured(fileBuffer: Buffer, mimeType: string, originalName: string): Promise<string | null> {
+  const supabaseUrl = (process.env['SUPABASE_URL'] || '').replace(/\/$/, '');
+  const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'] || process.env['SUPABASE_SERVICE_KEY'] || process.env['SUPABASE_ANON_KEY'] || '';
+  const bucket = process.env['SUPABASE_STORAGE_BUCKET'] || 'uploads';
+  if (!supabaseUrl || !serviceKey) return null;
+  try {
+    const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'upload';
+    const objectPath = `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`;
+    const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${serviceKey}`,
+        'Content-Type': mimeType || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: fileBuffer,
+    });
+    if (!uploadRes.ok) {
+      const text = await uploadRes.text().catch(() => '');
+      console.warn('Supabase storage upload failed:', uploadRes.status, text.slice(0, 200));
+      return null;
+    }
+    return `${supabaseUrl}/storage/v1/object/public/${encodeURIComponent(bucket)}/${objectPath}`;
+  } catch (err) {
+    console.warn('Supabase storage upload error:', err);
+    return null;
+  }
+}
 app.post('/api/uploads', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`upload:${ip}`, 30, 60_000)) {
@@ -186,7 +215,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
     return;
   }
 
-  uploadMiddleware.single('file')(req, res, (err: unknown) => {
+  uploadMiddleware.single('file')(req, res, async (err: unknown) => {
     if (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'File upload rejected.',
@@ -238,7 +267,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
       return;
     }
 
-    // For images, return a persistent data URL (works on Vercel/serverless and survives redeploys).
+    // For images, prefer Supabase Storage when configured; fall back to persistent data URL.
     if (isImage || kind === 'image') {
       try {
         const buf = fs.readFileSync(file.path);
@@ -246,12 +275,16 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
           ? file.mimetype
           : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+
+        const storedUrl = await uploadToSupabaseStorageIfConfigured(buf, mime, file.originalname);
+        const url = storedUrl || `data:${mime};base64,${buf.toString('base64')}`;
+
         res.status(201).json({
-          url: dataUrl,
+          url,
           name: file.originalname,
           size: file.size,
           mimeType: mime,
+          storage: storedUrl ? 'supabase' : 'data-url',
         });
         return;
       } catch {
@@ -260,6 +293,13 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         return;
       }
     }
+
+    res.status(201).json({
+      url: `/uploads/${file.filename}`,
+      name: file.originalname,
+      size: file.size,
+      mimeType: file.mimetype,
+    });
   });
 });
 
@@ -705,16 +745,6 @@ app.get('/api/showcase/trending', async (req: Request, res: Response) => {
     console.error('Trending projects fetch failed:', error);
     res.status(500).json({ error: 'Unable to load trending projects.' });
   }
-});
-
-
-    res.status(201).json({
-      url: `/uploads/${file.filename}`,
-      name: file.originalname,
-      size: file.size,
-      mimeType: file.mimetype,
-    });
-  });
 });
 
 // Simple in-memory sliding-window rate limiter for public write endpoints
@@ -1292,10 +1322,11 @@ app.post('/api/auth/linkedin/logout', async (req: Request, res: Response) => {
 app.get('/api/health', async (_req: Request, res: Response) => {
   let dbStatus = 'disconnected';
   try {
-    await db.select({ count: sql`1` }).from(visitorLogs).limit(1);
+    // Use raw SQL for simple health check to avoid ORM mapping issues
+    const result = await db.execute(sql`SELECT 1 AS count`).then((r: any) => r);
     dbStatus = 'connected';
   } catch (err) {
-    dbStatus = `error: ${err instanceof Error ? err.message : 'unknown'}`;
+    dbStatus = 'error: ' + (err instanceof Error ? err.message : String(err));
   }
   res.json({ status: 'ok', database: dbStatus, timestamp: new Date().toISOString() });
 });
@@ -3495,7 +3526,7 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
     const assistantName = settings.aiAgentSettings.assistantName || 'BridgeMate';
     const langInstruction =
       language === 'ta'
-        ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (தமிழ்) with English technical terms preserved where helpful.'
+        ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (à®¤à®®à®¿à®´à¯) with English technical terms preserved where helpful.'
         : 'Answer in clear, professional English. Support Tamil when the user asks or uses Tamil words.';
 
     const systemPrompt = `You are ${assistantName}, the built-in AI assistant for IdeaBridge (founded by Tharunesh Sakthikumar). You behave like a powerful ChatGPT-style assistant: helpful, clear, accurate, and fast.
@@ -3929,7 +3960,7 @@ app.post('/api/ai/project-summary', async (req: Request, res: Response) => {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
-        systemInstruction: 'Produce a clean, accurate plain-text summary of the user’s exact answers without inventing new requirements.',
+        systemInstruction: 'Produce a clean, accurate plain-text summary of the userâ€™s exact answers without inventing new requirements.',
       },
     });
 
@@ -5923,7 +5954,3 @@ if (process.env.VERCEL) {
 
 export default app;
 export { isValidHttpUrl };
-/ /   G l o b a l   e r r o r   h a n d l e r s   f o r   s e r v e r l e s s   f u n c t i o n   s t a b i l i t y  
- p r o c e s s . o n ( ' u n h a n d l e d R e j e c t i o n ' ,   ( r e a s o n )   = >   {   c o n s o l e . e r r o r ( ' U n h a n d l e d   P r o m i s e   R e j e c t i o n : ' ,   r e a s o n ) ;   } ) ;  
- p r o c e s s . o n ( ' u n c a u g h t E x c e p t i o n ' ,   ( e r r )   = >   {   c o n s o l e . e r r o r ( ' U n c a u g h t   E x c e p t i o n : ' ,   e r r ) ;   } ) ;  
- 

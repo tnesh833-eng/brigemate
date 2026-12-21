@@ -40,28 +40,30 @@ export const createPool = () => {
       }
     }
 
+        const isServerless = Boolean(process.env['VERCEL'] || process.env['AWS_LAMBDA_FUNCTION_NAME']);
     global._postgresPool = new Pool(
       connectionString
         ? {
             connectionString,
             ssl: sslConfig,
-            max: 5,
+            max: isServerless ? 1 : 5,
+            idleTimeoutMillis: isServerless ? 5000 : 30000,
             connectionTimeoutMillis: 15000,
-            // Disable prepared statements for Supabase transaction pooler
-            // to avoid "prepared statement does not exist" errors
-            ...(disablePreparedStatements ? { prepare: false } : {}),
+            allowExitOnIdle: true,
           }
         : {
             host: process.env['SQL_HOST'],
             user: process.env['SQL_USER'],
             password: process.env['SQL_PASSWORD'],
             database: process.env['SQL_DB_NAME'],
-            max: 5,
+            max: isServerless ? 1 : 5,
+            idleTimeoutMillis: isServerless ? 5000 : 30000,
             connectionTimeoutMillis: 15000,
+            allowExitOnIdle: true,
           },
     );
 
-    global._postgresPool.on('error', (err) => {
+global._postgresPool.on('error', (err) => {
       console.error('Unexpected error on idle SQL pool client:', err);
     });
   }
