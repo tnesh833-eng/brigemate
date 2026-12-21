@@ -21,7 +21,12 @@ export function sanitizeLocalOrHttpUrl(input: string | undefined | null): string
   if (!input) return '';
   const trimmed = String(input).trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) {
+  if (
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/api/storage/object?ref=')
+  ) {
     return trimmed;
   }
   if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
@@ -121,4 +126,17 @@ export function isValidEmail(email: string): boolean {
 export function isValidPhone(phone: string): boolean {
   const digits = phone.replace(/[^\d+]/g, '');
   return digits.length >= 7 && digits.length <= 16;
+}
+
+
+export function resolveMediaUrl(input: string | undefined | null): string {
+  const raw = String(input ?? '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('sb://')) {
+    return `/api/storage/object?ref=${encodeURIComponent(raw)}`;
+  }
+  if (raw.startsWith('/api/storage/object?ref=')) return raw;
+  if (raw.startsWith('/uploads/') || raw.startsWith('/assets/') || raw.startsWith('/src/assets/')) return raw;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(raw)) return raw;
+  return sanitizeHttpUrl(raw);
 }

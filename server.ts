@@ -2433,6 +2433,8 @@ app.get('/api/community/posts', async (req: Request, res: Response) => {
       const pComments = comments.filter((c) => c.postId === p.id);
       return {
         ...p,
+        imageUrl: resolveStoredUrl(p.imageUrl),
+        authorAvatar: resolveStoredUrl(p.authorAvatar),
         likeCount: pLikes.length,
         likedByMe: viewer ? pLikes.some((l) => l.userSub === viewer.linkedinSub) : false,
         comments: pComments,
