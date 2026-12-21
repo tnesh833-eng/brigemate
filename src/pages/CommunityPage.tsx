@@ -17,7 +17,7 @@ import {
 } from '../types/platform';
 import { useLinkedInAuth } from '../lib/linkedinAuth';
 import { LinkedInConnectCard } from '../components/LinkedInConnectCard';
-import { sanitizeLinkedInProfileUrl, sanitizeLocalOrHttpUrl } from '../lib/validation';
+import { sanitizeLinkedInProfileUrl, sanitizeLocalOrHttpUrl, resolveMediaUrl } from '../lib/validation';
 import { useLanguage } from '../lib/i18n';
 
 interface CommunityPageProps {
@@ -39,6 +39,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const [composerImageUrl, setComposerImageUrl] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState('');
   const [composerError, setComposerError] = useState('');
 
   // Inline Edit & Comment state
@@ -455,14 +456,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                 )}
               </div>
 
-              {composerImageUrl && sanitizeLocalOrHttpUrl(composerImageUrl) && (
-                <div className="relative rounded-xl overflow-hidden border border-[#CBD5E1]/30 max-h-60">
+              {composerImageUrl && (resolveMediaUrl(composerImageUrl) || sanitizeLocalOrHttpUrl(composerImageUrl)) && (
+                <div className="relative rounded-xl overflow-hidden border border-[#CBD5E1]/30 max-h-60 bg-[#F8FAFC]">
                   <img
-                    src={sanitizeLocalOrHttpUrl(composerImageUrl)}
+                    src={resolveMediaUrl(composerImageUrl) || sanitizeLocalOrHttpUrl(composerImageUrl)}
                     alt="Attachment preview"
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                    className="w-full max-h-60 object-contain"
+                    onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                   />
                   <button
                     type="button"
@@ -508,7 +509,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                   const isOwner = Boolean(connected && user?.linkedinSub === post.authorSub);
                   const authorLinkedin = sanitizeLinkedInProfileUrl(post.authorLinkedinUrl);
                   const avatar = sanitizeLocalOrHttpUrl(post.authorAvatar);
-                  const postImage = sanitizeLocalOrHttpUrl(post.imageUrl);
+                  const postImage = resolveMediaUrl(post.imageUrl) || sanitizeLocalOrHttpUrl(post.imageUrl);
                   const commentsOpen = Boolean(openComments[post.id]);
 
                   return (
@@ -633,18 +634,26 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                           <p className="text-sm sm:text-[15px] text-[#334155]/90 leading-relaxed whitespace-pre-line">
                             {post.content}
                           </p>
-                          {postImage && (
+                          {post.imageUrl ? (
                             <div className="rounded-xl overflow-hidden border border-[#DCE3EE] bg-[#F7F9FC]/30">
-                              <img
-                                src={postImage}
-                                alt={`${post.authorName} update attachment`}
-                                referrerPolicy="no-referrer"
-                                loading="lazy"
-                                className="w-full max-h-96 object-cover"
-                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                              />
+                              {postImage ? (
+                                <button type="button" onClick={() => setLightboxUrl(postImage)} className="block w-full text-left">
+                                  <img
+                                    src={postImage}
+                                    alt={`${post.authorName} update attachment`}
+                                    referrerPolicy="no-referrer"
+                                    loading="lazy"
+                                    className="w-full max-h-[32rem] object-contain bg-[#F8FAFC]"
+                                    onLoad={(e) => { e.currentTarget.dataset.loaded = 'true'; }}
+                                    onError={(e) => { e.currentTarget.style.display = 'none'; const fallback = e.currentTarget.parentElement?.nextElementSibling as HTMLElement | null; if (fallback) fallback.style.display = 'flex'; }}
+                                  />
+                                </button>
+                              ) : null}
+                              <div style={{display: postImage ? 'none' : 'flex'}} className="min-h-[180px] items-center justify-center text-sm text-[#64748B] bg-[#F8FAFC]">
+                                Image unavailable
+                              </div>
                             </div>
-                          )}
+                          ) : null}
                         </>
                       )}
 
@@ -800,6 +809,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       </div>
+      {lightboxUrl && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setLightboxUrl('')}>
+          <button type="button" className="absolute top-4 right-4 text-white text-sm bg-black/40 rounded px-3 py-2" onClick={() => setLightboxUrl('')}>Close</button>
+          <img src={lightboxUrl} alt="Preview" className="max-w-full max-h-full object-contain rounded-lg" onClick={(e)=>e.stopPropagation()} />
+        </div>
+      )}
     </div>
   );
 };

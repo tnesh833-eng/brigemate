@@ -21,6 +21,9 @@ export function sanitizeLocalOrHttpUrl(input: string | undefined | null): string
   if (!input) return '';
   const trimmed = String(input).trim();
   if (!trimmed) return '';
+  if (trimmed.startsWith('sb://')) {
+    return `/api/storage/object?ref=${encodeURIComponent(trimmed)}`;
+  }
   if (
     trimmed.startsWith('/uploads/') ||
     trimmed.startsWith('/assets/') ||
@@ -29,7 +32,7 @@ export function sanitizeLocalOrHttpUrl(input: string | undefined | null): string
   ) {
     return trimmed;
   }
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed;
   }
   return sanitizeHttpUrl(trimmed);
