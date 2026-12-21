@@ -53,6 +53,57 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
     paymentMessage?: string;
   } | null>(null);
 
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentMsg, setPaymentMsg] = useState('');
+
+  const startPayment = async () => {
+    if (!submittedResult?.inquiryCode) return;
+    setPaymentBusy(true);
+    setPaymentMsg('');
+    try {
+      const createRes = await fetch('/api/payments/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ inquiryCode: submittedResult.inquiryCode }),
+      });
+      const data = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) throw new Error(data?.error || 'Unable to start payment.');
+      if (!(window as any).Razorpay) {
+        await new Promise<void>((resolve, reject) => {
+          const sc = document.createElement('script');
+          sc.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          sc.onload = () => resolve();
+          sc.onerror = () => reject(new Error('Unable to load payment checkout.'));
+          document.body.appendChild(sc);
+        });
+      }
+      const rzp = new (window as any).Razorpay({
+        key: data.keyId,
+        amount: data.amount,
+        currency: data.currency || 'INR',
+        name: 'IDEA BRIDGE',
+        description: 'Service Order ' + submittedResult.inquiryCode,
+        order_id: data.orderId,
+        handler: async (resp: any) => {
+          const verifyRes = await fetch('/api/payments/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...resp, inquiryCode: submittedResult.inquiryCode }),
+          });
+          const v = await verifyRes.json().catch(() => ({}));
+          if (!verifyRes.ok) throw new Error(v?.error || 'Payment verification failed.');
+          setPaymentMsg('Payment verified successfully.');
+        },
+        theme: { color: '#0F766E' },
+      });
+      rzp.open();
+    } catch (e: any) {
+      setPaymentMsg(e?.message || 'Payment failed.');
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
   const initialParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const queryService = initialParams.get('service') || '';
@@ -351,6 +402,7 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
                 </p>
               )}
             </div>
+            {paymentMsg && <p className="text-sm text-[#0F766E] font-medium">{paymentMsg}</p>}
             <div className="flex flex-wrap justify-center gap-4 pt-2">
               <button
                 type="button"

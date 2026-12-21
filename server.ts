@@ -8,25 +8,30 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { Type } from '@google/genai';
-import { db } from './src/db/index.ts';
+import { db, createPool } from './src/db/index.ts';
 
 // ==========================================
 // PAYMENT ACTIVATION DATE CONFIGURATION
 // ==========================================
 // Payments activation: 5 May 2027, 00:00 IST (Asia/Kolkata)
 // In UTC: 4 May 2027, 18:30 UTC (IST = UTC+05:30)
-const PAYMENTS_ACTIVATION_DATE_UTC = new Date('2027-05-04T18:30:00.000Z');
+const DEFAULT_PAYMENTS_ACTIVATION_DATE_UTC = new Date('2027-05-04T18:30:00.000Z');
+function getPaymentsActivationDate(): Date {
+  const override = process.env['PAYMENTS_ACTIVATION_AT_ISO'];
+  if (override) { const d = new Date(override); if (!Number.isNaN(d.getTime())) return d; }
+  return DEFAULT_PAYMENTS_ACTIVATION_DATE_UTC;
+}
 
 function isPaymentsEnabled(): boolean {
   const now = new Date();
-  return now >= PAYMENTS_ACTIVATION_DATE_UTC;
+  return now >= getPaymentsActivationDate();
 }
 
 function getPaymentStatusMessage(): { enabled: boolean; message: string } {
   if (isPaymentsEnabled()) {
     return { enabled: true, message: '' };
   }
-  const activationDate = new Date(PAYMENTS_ACTIVATION_DATE_UTC);
+  const activationDate = new Date(getPaymentsActivationDate());
   const formatted = activationDate.toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: 'numeric',
@@ -146,6 +151,7 @@ import {
   sendShowcaseProjectInquiryEmail,
 } from './src/lib/email-server.ts';
 import { notifyFounder, getFounderDailySummary } from './src/lib/founder-notify.ts';
+import { RAZORPAY_KEY_ID, isRazorpayConfigured, createRazorpayOrder, fetchRazorpayPayment, verifyRazorpaySignature, verifyRazorpayWebhookSignature } from './src/lib/razorpay.ts';
 import {
   SPREADSHEET_META,
   formatInquiryForSheet,
@@ -172,7 +178,35 @@ try {
 const app = express();
 app.set('trust proxy', 1);
 app.use(cookieParser());
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '6mb', verify: (req: any, _res, buf) => { req.rawBody = buf?.toString('utf8') || ''; } }));
+
+let paymentTableEnsured = false;
+async function ensurePaymentTransactionsTable() {
+  if (paymentTableEnsured) return;
+  if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) { paymentTableEnsured = true; return; }
+  const pool = createPool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS payment_transactions (
+      id SERIAL PRIMARY KEY,
+      inquiry_code TEXT NOT NULL,
+      order_ref TEXT NOT NULL,
+      razorpay_order_id TEXT UNIQUE,
+      razorpay_payment_id TEXT UNIQUE,
+      razorpay_signature TEXT,
+      amount_paise INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'INR',
+      status TEXT NOT NULL DEFAULT 'created',
+      receipt TEXT,
+      notes_json TEXT NOT NULL DEFAULT '{}',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      verified_at TIMESTAMPTZ,
+      captured_at TIMESTAMPTZ,
+      webhook_event_id TEXT UNIQUE
+    );
+  `);
+  paymentTableEnsured = true;
+}
 
 function notifyFounderSafe(payload: any) {
   const dedupeKey = String(payload.dedupeKey || '').slice(0,300) || [payload.eventType,payload.title,payload.actorEmail||'',payload.summary||'',new Date().toISOString().slice(0,16)].join('|');
@@ -6150,6 +6184,143 @@ async function startServer() {
     console.log(`IDEA BRIDGE server running on http://0.0.0.0:${port}`);
   });
 }
+
+// Razorpay payments (server-side verified; Test Mode only unless live keys configured)
+app.get('/api/payments/config', async (_req: Request, res: Response) => {
+  const enabled = isPaymentsEnabled();
+  res.json({
+    enabled,
+    provider: 'razorpay',
+    keyId: enabled && isRazorpayConfigured() ? RAZORPAY_KEY_ID : '',
+    message: enabled ? '' : getPaymentStatusMessage().message,
+    currency: 'INR',
+  });
+});
+
+app.post('/api/payments/create-order', async (req: Request, res: Response) => {
+  try {
+    if (!isPaymentsEnabled()) {
+      res.status(403).json({ error: getPaymentStatusMessage().message, paymentsEnabled: false });
+      return;
+    }
+    if (!isRazorpayConfigured()) {
+      res.status(503).json({ error: 'Payment gateway is not configured. Please contact support.' });
+      return;
+    }
+    await ensurePaymentTransactionsTable();
+    const inquiryCode = String((req.body as any)?.inquiryCode || '').trim();
+    if (!inquiryCode) { res.status(400).json({ error: 'inquiryCode is required.' }); return; }
+    const rows = await db.select().from(clientInquiries).where(eq(clientInquiries.inquiryCode, inquiryCode)).limit(1);
+    const inquiry = rows[0] as any;
+    if (!inquiry) { res.status(404).json({ error: 'Inquiry not found.' }); return; }
+    const amountInr = Number(inquiry.calculatedPriceInr || 0);
+    const isFree = Boolean(inquiry.isFirstProject) || amountInr <= 0 || String(inquiry.pricingTier || '') === 'FREE_FIRST_ORDER';
+    if (isFree) { res.status(400).json({ error: 'This order is eligible for free processing. Payment is not required.' }); return; }
+    // Server-side amount validation (never trust client)
+    if (amountInr < 1 || amountInr > 500000) { res.status(400).json({ error: 'Invalid order amount.' }); return; }
+    // Prevent duplicate paid order for same inquiry
+    const pool = createPool();
+    const existingPaid = await pool.query(`SELECT * FROM payment_transactions WHERE inquiry_code=$1 AND status IN ('captured','verified','paid') LIMIT 1`, [inquiryCode]).catch(()=>({rows:[] as any[]}));
+    if ((existingPaid.rows as any[])[0]) {
+      res.status(409).json({ error: 'Payment already completed for this order.', alreadyPaid: true });
+      return;
+    }
+    const receipt = ('ib_' + inquiryCode).slice(0,40);
+    const order = await createRazorpayOrder({
+      amountPaise: Math.round(amountInr * 100),
+      currency: 'INR',
+      receipt,
+      notes: { inquiryCode, projectTitle: String(inquiry.projectTitle || '').slice(0,80), email: String(inquiry.email || '').slice(0,80) },
+    });
+    await pool.query(
+      `INSERT INTO payment_transactions (inquiry_code, order_ref, razorpay_order_id, amount_paise, currency, status, receipt, notes_json)
+       VALUES ($1,$2,$3,$4,$5,'created',$6,$7)
+       ON CONFLICT (razorpay_order_id) DO UPDATE SET updated_at=NOW()`,
+      [inquiryCode, inquiryCode, order.id, Math.round(amountInr * 100), 'INR', receipt, JSON.stringify({projectTitle: inquiry.projectTitle, email: inquiry.email})]
+    );
+    res.json({ ok:true, orderId: order.id, amount: order.amount, currency: order.currency, keyId: RAZORPAY_KEY_ID, inquiryCode, amountInr, receipt });
+  } catch (error) {
+    console.error('Create Razorpay order failed:', error);
+    res.status(500).json({ error: 'Unable to create payment order.' });
+  }
+});
+
+app.post('/api/payments/verify', async (req: Request, res: Response) => {
+  try {
+    if (!isPaymentsEnabled()) { res.status(403).json({ error: getPaymentStatusMessage().message }); return; }
+    if (!isRazorpayConfigured()) { res.status(503).json({ error: 'Payment gateway is not configured.' }); return; }
+    await ensurePaymentTransactionsTable();
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, inquiryCode } = req.body as any;
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature || !inquiryCode) {
+      res.status(400).json({ error: 'Missing payment verification fields.' }); return;
+    }
+    const validSig = verifyRazorpaySignature(String(razorpay_order_id), String(razorpay_payment_id), String(razorpay_signature));
+    if (!validSig) { res.status(400).json({ error: 'Invalid payment signature.' }); return; }
+    // Fetch payment from Razorpay to confirm capture/status
+    const payment = await fetchRazorpayPayment(String(razorpay_payment_id));
+    const captured = payment?.status === 'captured' || payment?.status === 'authorized';
+    const amount = Number(payment?.amount || 0);
+    const pool = createPool();
+    // Dedupe by payment id
+    const existing = await pool.query('SELECT * FROM payment_transactions WHERE razorpay_payment_id=$1 LIMIT 1', [String(razorpay_payment_id)]);
+    if ((existing.rows as any[])[0]?.status === 'captured') {
+      res.json({ ok:true, alreadyVerified:true, status:'captured' });
+      return;
+    }
+    await pool.query(
+      `UPDATE payment_transactions SET razorpay_payment_id=$2, razorpay_signature=$3, status=$4, amount_paise=$5, verified_at=NOW(), captured_at=CASE WHEN $4='captured' THEN NOW() ELSE captured_at END, updated_at=NOW()
+       WHERE razorpay_order_id=$1`,
+      [String(razorpay_order_id), String(razorpay_payment_id), String(razorpay_signature), captured ? 'captured' : String(payment?.status||'failed'), amount]
+    );
+    await pool.query(
+      `INSERT INTO payment_transactions (inquiry_code, order_ref, razorpay_order_id, razorpay_payment_id, razorpay_signature, amount_paise, currency, status, verified_at, captured_at)
+       SELECT $1,$1,$2,$3,$4,$5,'INR',$6,NOW(),CASE WHEN $6='captured' THEN NOW() ELSE NULL END
+       WHERE NOT EXISTS (SELECT 1 FROM payment_transactions WHERE razorpay_order_id=$2)`,
+      [String(inquiryCode), String(razorpay_order_id), String(razorpay_payment_id), String(razorpay_signature), amount, captured ? 'captured' : String(payment?.status||'failed')]
+    );
+    if (captured) {
+      notifyFounderSafe({ eventType:'payment_confirmed', title:'Payment confirmed', summary:'Payment captured for ' + String(inquiryCode), actorName:'Payment system', details:['Inquiry: '+String(inquiryCode),'Payment ID: '+String(razorpay_payment_id),'Order ID: '+String(razorpay_order_id),'Amount paise: '+String(amount),'Status: '+String(payment?.status||'')], dashboardPath:'/admin', dedupeKey:'pay:'+String(razorpay_payment_id) });
+    }
+    res.json({ ok:true, status: captured ? 'captured' : String(payment?.status||'unknown'), paymentId: String(razorpay_payment_id) });
+  } catch (error) {
+    console.error('Verify Razorpay payment failed:', error);
+    res.status(500).json({ error: 'Unable to verify payment.' });
+  }
+});
+
+app.post('/api/payments/webhook', async (req: Request, res: Response) => {
+  try {
+    await ensurePaymentTransactionsTable();
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    const rawBody = (req as any).rawBody || (Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body || {}));
+    if (!verifyRazorpayWebhookSignature(rawBody, signature)) {
+      res.status(400).json({ error: 'Invalid webhook signature' });
+      return;
+    }
+    const event = JSON.parse(rawBody);
+    const eventId = String(event?.id || '');
+    const entity = event?.payload?.payment?.entity || event?.payload?.order?.entity || {};
+    const orderId = String(entity?.order_id || entity?.id || '');
+    const paymentId = String(entity?.id || '');
+    const status = String(entity?.status || '');
+    const amount = Number(entity?.amount || 0);
+    const pool = createPool();
+    if (eventId) {
+      const dup = await pool.query('SELECT id FROM payment_transactions WHERE webhook_event_id=$1 LIMIT 1', [eventId]);
+      if ((dup.rows as any[])[0]) { res.json({ ok:true, duplicate:true }); return; }
+    }
+    if (orderId) {
+      await pool.query(`UPDATE payment_transactions SET status=$2, razorpay_payment_id=COALESCE(NULLIF($3,''), razorpay_payment_id), amount_paise=CASE WHEN $4>0 THEN $4 ELSE amount_paise END, webhook_event_id=COALESCE(NULLIF($5,''), webhook_event_id), updated_at=NOW(), captured_at=CASE WHEN $2='captured' THEN NOW() ELSE captured_at END WHERE razorpay_order_id=$1`, [orderId, status || 'webhook_received', paymentId, amount, eventId]);
+    }
+    if (status === 'captured') {
+      notifyFounderSafe({ eventType:'payment_webhook_captured', title:'Payment captured (webhook)', summary:'Webhook confirmed payment capture', actorName:'Razorpay webhook', details:['Event: '+eventId,'Order: '+orderId,'Payment: '+paymentId,'Amount paise: '+String(amount)], dashboardPath:'/admin', dedupeKey:'pay-webhook:'+ (eventId || paymentId || orderId) });
+    }
+    res.json({ ok:true });
+  } catch (error) {
+    console.error('Razorpay webhook failed:', error);
+    res.status(500).json({ error: 'Webhook processing failed' });
+  }
+});
 
 // Founder notification test + daily summary (Vercel Cron)
 app.post('/api/internal/founder-notify-test', async (req: Request, res: Response) => {
