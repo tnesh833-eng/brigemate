@@ -555,11 +555,35 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const sendVoiceMessageRef = useRef<(text: string) => void>(() => {});
 
   // Chat conversation state
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const CHAT_SESSION_KEY = 'ideabridge_bridgemate_session_v1';
+  const CHAT_HISTORY_KEY = 'ideabridge_bridgemate_history_v1';
+  const [sessionId] = useState<string>(() => {
+    try {
+      const existing = window.localStorage.getItem(CHAT_SESSION_KEY);
+      if (existing) return existing;
+      const created = `bm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem(CHAT_SESSION_KEY, created);
+      return created;
+    } catch {
+      return `bm_${Date.now()}`;
+    }
+  });
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(CHAT_HISTORY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        return parsed.filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string').slice(-30);
+      }
+    } catch {}
+    return [];
+  });
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [lastUserPrompt, setLastUserPrompt] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Research Engine state
@@ -961,27 +985,65 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(messages.slice(-30)));
+    } catch {}
+  }, [messages]);
+
+  const startNewChat = () => {
+    setMessages([]);
+    setChatError('');
+    setChatInput('');
+    setLastUserPrompt('');
+    try { window.localStorage.removeItem(CHAT_HISTORY_KEY); } catch {}
+  };
+
+  const copyMessage = async (msg: ChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      setCopiedMsgId(msg.id);
+      setTimeout(() => setCopiedMsgId((cur) => (cur === msg.id ? null : cur)), 1200);
+    } catch {
+      setChatError('Copy failed. Please copy manually.');
+    }
+  };
+
   // Chat message submit
-  const sendChatMessage = async (customText?: string, options?: { fromVoice?: boolean }) => {
+  const sendChatMessage = async (customText?: string, options?: { fromVoice?: boolean; regenerate?: boolean }) => {
     const fromVoice = Boolean(options?.fromVoice);
+    const regenerate = Boolean(options?.regenerate);
     const textToSend = (customText ?? chatInput).trim();
-    if (!textToSend || chatBusy) return;
+    if ((!textToSend && !regenerate) || chatBusy) return;
+    const prompt = regenerate ? (textToSend || lastUserPrompt) : textToSend;
+    if (!prompt.trim()) return;
 
     setChatError('');
     if (fromVoice) {
       setVoiceError('');
       setVoiceInterim('');
       setListening(false);
-    } else {
+    } else if (!regenerate) {
       setChatInput('');
     }
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: textToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-    setMessages((prev) => [...prev, userMsg]);
+    setLastUserPrompt(prompt);
+
+    const baseHistory = regenerate && messages.length > 0 && messages[messages.length - 1].role === 'assistant'
+      ? messages.slice(0, -1)
+      : messages;
+    if (regenerate && baseHistory !== messages) setMessages(baseHistory);
+
+    let nextMessages = baseHistory;
+    if (!regenerate) {
+      const userMsg: ChatMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: prompt,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      nextMessages = [...baseHistory, userMsg];
+      setMessages(nextMessages);
+    }
     setChatBusy(true);
 
     try {
@@ -989,16 +1051,18 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: textToSend,
+          message: prompt,
           language: chatLang,
           mode: 'chat',
-          history: messages.slice(-8).map((m) => ({ role: m.role, content: m.text })),
+          sessionId,
+          history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'BridgeMate AI service unavailable.');
 
-      const replyText = data.reply || 'How can I assist your project further?';
+      const replyText = String(data.reply || '').trim();
+      if (!replyText) throw new Error('BridgeMate returned an empty response.');
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         role: 'assistant',
@@ -1854,9 +1918,17 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                           }`}
                         >
                           {renderMessageContent(m.text, m.id)}
+                          {m.role === 'assistant' && (
+                            <div className="mt-2 pt-2 border-t border-[#E2E8F0] flex items-center gap-2">
+                              <button type="button" onClick={() => copyMessage(m)} className="inline-flex items-center gap-1 text-[10px] text-[#475569] hover:text-[#0F766E]">
+                                {copiedMsgId === m.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                {copiedMsgId === m.id ? 'Copied' : 'Copy'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                         <span className="text-[10px] text-[#64748B] mt-1 px-1">
-                          {m.timestamp} {m.provider ? `· ${m.provider}` : ''}
+                          {m.timestamp} {m.provider ? `• ${m.provider}` : ''}
                         </span>
                       </div>
                     ))}
@@ -1872,16 +1944,17 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                   {/* Quick Shortcut Chips */}
                   <div className="px-4 py-1.5 flex gap-1.5 overflow-x-auto text-[11px] bg-[#EEF3F8]/60 border-t border-[#DCE3EE] shrink-0">
                     {[
-                      'Create an image of a futuristic student workspace',
-                      'Write a React login page with validation',
-                      'Explain this code / debug my error',
-                      'Help me plan my final-year project',
+                      'What is IdeaBridge?',
+                      'How much does a website cost?',
+                      'Suggest five innovative CSE project ideas.',
+                      'How can I upload my project?',
                     ].map((chip) => (
                       <button
                         key={chip}
                         type="button"
                         onClick={() => sendChatMessage(chip)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] text-[#334155] whitespace-nowrap hover:bg-[#DCE3EE] transition-colors cursor-pointer"
+                        disabled={chatBusy}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] text-[#334155] whitespace-nowrap hover:bg-[#DCE3EE] transition-colors cursor-pointer disabled:opacity-50"
                       >
                         {chip}
                       </button>
@@ -1890,6 +1963,13 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
                   {/* Input bar */}
                   <div className="p-3 bg-white border-t border-[#DCE3EE] shrink-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <p className="text-[10px] text-[#64748B]">Session saved on this device. {messages.length > 0 ? `${messages.length} messages` : 'New chat'}</p>
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" onClick={() => sendChatMessage(lastUserPrompt || (messages.filter(m=>m.role==='user').slice(-1)[0]?.text || ''), { regenerate: true })} disabled={chatBusy || (!lastUserPrompt && !messages.some(m=>m.role==='user'))} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] border border-[#CBD5E1] bg-white hover:bg-[#EEF3F8] disabled:opacity-50"><RefreshCw className="w-3 h-3" />Regenerate</button>
+                        <button type="button" onClick={startNewChat} disabled={chatBusy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] border border-[#CBD5E1] bg-white hover:bg-[#EEF3F8] disabled:opacity-50"><Plus className="w-3 h-3" />New chat</button>
+                      </div>
+                    </div>
                     {chatError && (
                       <p className="text-xs text-red-600 px-1">{chatError}</p>
                     )}
