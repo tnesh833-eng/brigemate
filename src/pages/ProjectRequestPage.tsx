@@ -49,6 +49,8 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
     emailDeliveryStatus?: string;
     calculatedPriceInr?: number;
     orderNumberForCustomer?: number;
+    paymentsEnabled?: boolean;
+    paymentMessage?: string;
   } | null>(null);
 
   const initialParams =
@@ -282,6 +284,8 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
         emailDeliveryStatus: data.emailDeliveryStatus,
         calculatedPriceInr: data.calculatedPriceInr,
         orderNumberForCustomer: data.orderNumberForCustomer,
+        paymentsEnabled: data.paymentsEnabled,
+        paymentMessage: data.paymentMessage,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit request.');
@@ -290,10 +294,33 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
     }
   };
 
+  // Payment opening soon banner
+  const paymentBanner = (
+    <div className="bg-[#F7F9FC] border-[#0F766E]/30 rounded-2xl p-6 mb-6">
+      <div className="flex items-start gap-3">
+        <div className="flex-shrink-0">
+          <div className="bg-[#0F766E] rounded-full w-8 h-8 flex items-center justify-center">
+            <svg className="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </div>
+        </div>
+        <div>
+          <p className="font-semibold text-[#0F172A]">{t.request.paymentsOpeningSoonTitle}</p>
+          <p className="text-sm text-[#334155]/80 leading-relaxed">{t.request.paymentsOpeningSoonDesc}</p>
+        </div>
+      </div>
+    </div>
+  );
+
   if (submittedResult) {
     return (
       <div className="bg-[#F7F9FC] min-h-screen py-16">
         <div className="max-w-2xl mx-auto px-4">
+          {/* Payment status banner */}
+          {submittedResult.paymentsEnabled === false && paymentBanner}
           <div className="bg-white border border-[#CBD5E1]/30 rounded-2xl p-8 sm:p-10 space-y-6 text-center">
             <CheckCircle2 className="w-12 h-12 text-[#0F766E] mx-auto" aria-hidden="true" />
             <h1 className="font-display text-3xl font-semibold text-[#0F172A]">
@@ -317,6 +344,12 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
               <p className="text-xs text-[#334155]/75">
                 {submittedResult.eligibilityStatus}
               </p>
+              {/* Payment status line */}
+              {submittedResult.paymentsEnabled === false && (
+                <p className="text-xs font-medium text-[#0F766E]">
+                  {submittedResult.paymentMessage}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap justify-center gap-4 pt-2">
               <button
@@ -330,6 +363,7 @@ export const ProjectRequestPage: React.FC<ProjectRequestPageProps> = ({
                 type="button"
                 onClick={() => onNavigate('/')}
                 className="px-5 py-2.5 rounded-lg bg-[#0F766E] text-white text-sm font-semibold"
+                disabled={!submittedResult.paymentsEnabled}
               >
                 {t.request.returnHome}
               </button>

@@ -437,6 +437,8 @@ const TRANSLATIONS = {
       title: 'Build My Website',
       subtitle:
         'LinkedIn verification and LinkedIn Profile URL are optional. Phone is optional. First eligible customer order is ₹0.',
+      paymentsOpeningSoonTitle: 'Payments Opening Soon',
+      paymentsOpeningSoonDesc: 'Online payments will be available from 5 May 2027. You can continue exploring our services and submitting project inquiries.',
       verifyStepTitle: 'Verify Your Account with LinkedIn',
       verifyCardTitle: 'Customer Identity & LinkedIn Verification',
       verifySubtitle:
