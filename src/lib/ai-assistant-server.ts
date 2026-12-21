@@ -39,180 +39,158 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<Ai
   const openAiModel = process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini';
   const language = options.language || 'en';
 
-  // 1. Primary: OpenAI API if configured
+  const systemPrompt = options.systemPrompt ||
+    'You are BridgeMate, an expert AI project & research assistant. ' +
+    'Help with projects, coding, research, internships, scholarships, and hackathons. ' +
+    'Respond clearly and practically.';
+
+  const langInstruction = language === 'ta'
+    ? 'Reply in Tamil (keep technical terms clear).'
+    : language === 'ta-latn'
+      ? 'Reply in Tanglish (Tamil meaning written in English letters).'
+      : 'Reply in English.';
+
+  const instructions = systemPrompt + '\n\nLanguage instruction: ' + langInstruction +
+    '\nIf the user asks in Tamil, answer in Tamil. If the user asks in Tanglish, answer in Tanglish. If the user asks in English, answer in English.';
+
+  const input = options.messages
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.trim() }));
+
+  if (input.length === 0) {
+    throw new Error('AI request is missing message content.');
+  }
+
+  const buildSanitizedOpenAiError = async (res: Response) => {
+    const contentType = res.headers.get('content-type') || '';
+    let payload: any = {};
+    if (contentType.includes('application/json')) {
+      payload = await res.json().catch(() => ({}));
+    } else {
+      const text = await res.text().catch(() => '');
+      payload = { error: { message: text.slice(0, 200) } };
+    }
+    const err = payload?.error || {};
+    const code = String(err.code || '');
+    const type = String(err.type || '');
+    const rawMessage = String(err.message || '').trim();
+    const status = res.status;
+    let message = rawMessage || ('OpenAI request failed (HTTP ' + status + ').');
+    if (status === 401 || status === 403 || code === 'invalid_api_key') {
+      message = 'OpenAI authentication failed (HTTP ' + status + ', code: ' + (code || 'auth_error') + '). Verify OPENAI_API_KEY on the server.';
+    } else if (status === 429 && (code === 'insufficient_quota' || type === 'insufficient_quota' || /credit balance|quota/i.test(rawMessage))) {
+      message = 'OpenAI billing/quota error (HTTP 429, code: insufficient_quota). Credit balance exhausted or quota unavailable. Add credits or use a funded key.';
+    } else if (status === 429) {
+      message = 'OpenAI rate limit reached (HTTP 429' + (code ? ', code: ' + code : '') + '). Retry shortly.';
+    } else if (status === 400 && /model/i.test(rawMessage + ' ' + code)) {
+      message = 'OpenAI model error (HTTP 400' + (code ? ', code: ' + code : '') + '): configured model is invalid or inaccessible (' + openAiModel + ').';
+    } else if (status === 404 && /model/i.test(rawMessage + ' ' + code)) {
+      message = 'OpenAI model not found/accessible (HTTP 404' + (code ? ', code: ' + code : '') + '): ' + openAiModel + '.';
+    } else if (status >= 500) {
+      message = 'OpenAI service error (HTTP ' + status + '). Try again later.';
+    } else if (code || type) {
+      message = 'OpenAI error (HTTP ' + status + (code ? ', code: ' + code : '') + (type ? ', type: ' + type : '') + ').';
+    }
+    const e: any = new Error(message);
+    e.code = code; e.type = type; e.status = status;
+    return e;
+  };
+
+  const extractResponsesText = (data: any): string => {
+    if (typeof data?.output_text === 'string' && data.output_text.trim()) return data.output_text.trim();
+    const parts: string[] = [];
+    const output = Array.isArray(data?.output) ? data.output : [];
+    for (const item of output) {
+      const content = Array.isArray(item?.content) ? item.content : [];
+      for (const c of content) {
+        if (typeof c?.text === 'string' && c.text.trim()) parts.push(c.text.trim());
+        else if (typeof c?.output_text === 'string' && c.output_text.trim()) parts.push(c.output_text.trim());
+        else if (typeof c?.content === 'string' && c.content.trim()) parts.push(c.content.trim());
+      }
+      if (typeof item?.text === 'string' && item.text.trim()) parts.push(item.text.trim());
+    }
+    return parts.join('\n').trim();
+  };
+
+  // 1. Primary: OpenAI Responses API (official)
   if (openAiKey) {
-    try {
-      // Build the system prompt with language support
-      const systemPrompt = options.systemPrompt ||
-        'You are BridgeMate, an expert AI project & research assistant. ' +
-        'You help students with internships, scholarships, and hackathons. ' +
-        'You help with coding, research, and project development. ' +
-        'You communicate in English, Tamil, or Tanglish as requested.';
-
-      const openAiMessages: Array<{ role: string; content: string }> = [];
-      if (options.systemPrompt) {
-        openAiMessages.push({ role: 'system', content: systemPrompt });
-      }
-      for (const m of options.messages) {
-        openAiMessages.push({ role: m.role, content: m.content });
-      }
-
-      // Prepare the request body for OpenAI Responses API / Chat Completion
-      const body: Record<string, unknown> = {
-        model: openAiModel,
-        messages: openAiMessages,
-        temperature: options.temperature ?? 0.7,
-      };
-
-      // Use max_tokens if specified, otherwise max_completion_tokens
-      if (options.maxTokens) {
-        body.max_tokens = options.maxTokens;
-      }
-
-      // Make the API call with proper error handling and content-type validation
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openAiKey}`,
-        },
-        body: JSON.stringify(body),
-      });
-
-      // --- FIX: Verify response content type before parsing JSON ---
-      const contentType = res.headers.get('content-type');
-      if (!contentType || !contentType.includes('application/json')) {
-        const text = await res.text();
-        console.error('OpenAI response is not JSON:', text.substring(0, 200));
-        throw new Error('Invalid response format from OpenAI API');
-      }
-      // ---------------------------------------------------------
-
-      if (!res.ok) {
-        // Try to parse error as JSON for better messaging
-        const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error?.message || `OpenAI API error: ${res.status}`;
-        
-        // Don't fall back to Gemini on certain errors - log and return friendly message
-        if (res.status === 401) {
-          console.error('OpenAI API authentication failed - check OPENAI_API_KEY');
-          throw new Error('AI service authentication failed. Please configure valid OpenAI API key.');
-        }
-        if (res.status === 429) {
-          const errCode = errData?.error?.code || '';
-          const errType = errData?.error?.type || '';
-          if (errCode === 'insufficient_quota' || errType === 'insufficient_quota') {
-            throw new Error('OpenAI API quota/billing is exhausted for the configured key. Please add billing or use a key with available quota.');
-          }
-          throw new Error('OpenAI rate limit reached temporarily. Please retry in a moment.');
-        }
-        if ((res.status === 400 || res.status === 404) && /model/i.test(errMsg + ' ' + (errData?.error?.code || ''))) {
-          throw new Error('Configured OpenAI model is invalid or unavailable. Set OPENAI_MODEL to a valid model such as gpt-4o-mini.');
-        }
-        throw new Error(errMsg);
-      }
-
-      // Parse JSON response with error handling
-      let data: any;
+    const modelCandidates = Array.from(new Set([openAiModel, 'gpt-4o-mini'].filter(Boolean)));
+    let lastErr: any = null;
+    for (const modelName of modelCandidates) {
       try {
-        data = await res.json();
-      } catch (jsonError) {
-        console.error('Failed to parse OpenAI JSON response:', jsonError);
-        throw new Error('Invalid JSON response from AI service');
-      }
-
-      // Validate response structure
-      if (!data.choices || data.choices.length === 0) {
-        throw new Error('Empty response from AI service');
-      }
-
-      const content = data.choices[0]?.message?.content;
-      if (typeof content !== 'string') {
-        throw new Error('AI response has unexpected format');
-      }
-
-      const text = content.trim();
-      if (text.length === 0) {
-        throw new Error('AI returned empty response');
-      }
-
-      return {
-        text,
-        provider: 'openai',
-        model: openAiModel,
-        language,
-      };
-
-    } catch (openAiError) {
-      // Log the error but continue to Gemini fallback
-      console.warn('OpenAI API error, falling back to Gemini:', openAiError);
-      // Don't re-throw - let the fallback handle it
-    }
-  }
-
-  // 2. Gemini fallback
-  try {
-    const gemini = getGeminiClient();
-    const systemInstruction = options.systemPrompt ||
-      'You are BridgeMate, an expert AI project & research assistant.';
-
-    // Build content for Gemini - include language context
-    const langPrefix = language === 'ta' 
-      ? 'Speak in Tamil language. '
-      : language === 'ta-latn' 
-        ? 'Speak in Tanglish (English script Tamil). '
-        : '';
-
-    const contents = options.messages
-      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-      .join('\n\n');
-
-    const candidateModels = ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-1.0-flash'];
-    let responseText = '';
-    let usedModel = 'gemini-1.5-flash';
-
-    for (const modelName of candidateModels) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const response = await gemini.models.generateContent({
+        const res = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + openAiKey,
+          },
+          body: JSON.stringify({
             model: modelName,
-            contents: langPrefix + contents || 'Hello!',
-            config: {
-              systemInstruction,
-              temperature: options.temperature ?? 0.7,
-              maxOutputTokens: options.maxTokens ?? 4096,
-            },
-          });
-          if (response.text) {
-            responseText = response.text;
-            usedModel = modelName;
-            break;
-          }
-        } catch {
-          if (attempt === 0) {
-            await new Promise((r) => setTimeout(r, 700));
-          }
-        }
-      }
-      if (responseText) break;
-    }
+            instructions,
+            input,
+            temperature: options.temperature ?? 0.7,
+            max_output_tokens: options.maxTokens ?? 1024,
+          }),
+        });
 
-    return {
-      text: responseText || 'I am here to help you develop your project and research ideas.',
-      provider: 'gemini',
-      model: usedModel,
-      language,
-    };
-  } catch (geminiError) {
-    console.error('Gemini AI also failed:', geminiError);
-    // Return a helpful error message instead of fake data
-    return {
-      text: 'I am experiencing technical difficulties with the AI service. Please try again in a moment. If you need help with project planning, coding, or research, please try again or contact support.',
-      provider: 'error',
-      model: 'none',
-      language,
-    };
+        if (!res.ok) {
+          const err = await buildSanitizedOpenAiError(res);
+          if ((res.status === 400 || res.status === 404) && /model/i.test(String((err as any).code || '') + ' ' + err.message) && /invalid|not found|inaccessible/i.test(err.message)) {
+            lastErr = err;
+            continue;
+          }
+          throw err;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        const text = extractResponsesText(data);
+        if (!text) {
+          throw new Error('OpenAI Responses API returned an empty response.');
+        }
+
+        return { text, provider: 'openai', model: modelName, language };
+      } catch (e) {
+        lastErr = e instanceof Error ? e : new Error(String(e));
+        if (/model/i.test(lastErr.message) && /invalid|not found|inaccessible/i.test(lastErr.message)) {
+          continue;
+        }
+        throw lastErr;
+      }
+    }
+    if (lastErr) throw lastErr;
   }
+
+  // 2. Gemini fallback (only real responses; no fake replies)
+  const gemini = getGeminiClient();
+  const contents = input.map((m) => (m.role === 'user' ? 'User' : 'Assistant') + ': ' + m.content).join('\n\n');
+  const candidateModels = ['gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-1.0-flash'];
+  let lastGeminiErr: unknown = null;
+  for (const modelName of candidateModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await gemini.models.generateContent({
+          model: modelName,
+          contents: contents || 'Hello',
+          config: {
+            systemInstruction: instructions,
+            temperature: options.temperature ?? 0.7,
+            maxOutputTokens: options.maxTokens ?? 1024,
+          },
+        });
+        const text = String((response as any)?.text || '').trim();
+        if (text) return { text, provider: 'gemini', model: modelName, language };
+      } catch (e) {
+        lastGeminiErr = e;
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+
+  if (!openAiKey) {
+    throw new Error('No AI provider is configured. Set OPENAI_API_KEY on the server.');
+  }
+  const geminiMsg = lastGeminiErr instanceof Error ? lastGeminiErr.message : String(lastGeminiErr || '');
+  throw new Error('AI provider unavailable.' + (geminiMsg ? ' Gemini fallback also failed.' : ''));
 }
 
 /**

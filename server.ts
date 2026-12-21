@@ -3616,7 +3616,8 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
 
     const message = String(req.body?.message ?? '').trim();
     const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
-    const language = String(req.body?.language ?? 'en').toLowerCase();
+    const languageRaw = String(req.body?.language ?? 'en').toLowerCase();
+    const language = (languageRaw === 'ta' || languageRaw === 'ta-latn' || languageRaw === 'tanglish') ? (languageRaw === 'tanglish' ? 'ta-latn' : languageRaw) : 'en';
     const mode = String(req.body?.mode ?? 'chat');
     if (!message) {
       res.status(400).json({ error: 'Message is required.' });
@@ -3624,17 +3625,18 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
     }
 
     const assistantName = settings.aiAgentSettings.assistantName || 'BridgeMate';
-    const langInstruction =
-      language === 'ta'
-        ? 'The user speaks Tamil or requested Tamil. Answer in clear, natural Tamil (தமிழ்) with English technical terms preserved where helpful.'
-        : 'Answer in clear, professional English. Support Tamil when the user asks or uses Tamil words.';
 
     const systemPrompt = `You are ${assistantName}, the built-in AI assistant for IdeaBridge (founded by Tharunesh Sakthikumar). You behave like a powerful ChatGPT-style assistant: helpful, clear, accurate, and fast.
-${langInstruction}
 Tone: ${settings.aiAgentSettings.guidanceTone || 'Professional, friendly, and practical'}
 Custom instructions: ${settings.aiAgentSettings.customInstructions || 'Give structured, practical guidance.'}
 
 You can help with almost anything: coding, debugging, math, science, writing, business, design, study plans, research, career/project guidance, and IdeaBridge platform help.
+
+Language behavior (important):
+- If the user writes in English, reply in English.
+- If the user writes in Tamil, reply in Tamil.
+- If the user writes in Tanglish (Tamil in English letters), reply in Tanglish.
+- If the user explicitly asks for Tamil or Tanglish, follow that.
 
 How to respond:
 - Give direct, useful answers first.
@@ -3648,7 +3650,7 @@ How to respond:
 
 IdeaBridge platform context:
 - Services: Website Development, Portfolio Development, PPT Presentation (8-16 slides), Document Creation, Custom Web Apps, Build My Website.
-- First eligible customer order is FREE (₹0). Second+ orders are paid (transparent pricing).
+- First eligible customer order is FREE (Rs.0). Second+ orders are paid (transparent pricing).
 - Public Project Showcase, Opportunities, Tutorials, Community, Book a Call.
 - LinkedIn is optional (not mandatory).
 
@@ -3668,6 +3670,7 @@ Be thorough but not repetitive.`;
       messages,
       temperature: mode === 'code' ? 0.2 : 0.7,
       maxTokens: 4096,
+      language: language as any,
     });
 
     res.json({
@@ -3677,8 +3680,12 @@ Be thorough but not repetitive.`;
     });
   } catch (error) {
     console.error('BridgeMate AI error:', error);
+    const e: any = error;
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Unable to reach BridgeMate AI service.',
+      errorCode: e?.code || undefined,
+      errorType: e?.type || undefined,
+      errorStatus: e?.status || undefined,
     });
   }
 });
