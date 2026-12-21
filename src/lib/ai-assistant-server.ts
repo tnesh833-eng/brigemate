@@ -34,17 +34,8 @@ let geminiModelsCache: { at: number; models: string[] } | null = null;
 const GEMINI_MODELS_TTL_MS = 10 * 60 * 1000;
 
 function getProviderPriority(): ProviderName[] {
-  const raw = String(process.env['AI_PROVIDER_PRIORITY'] || process.env['AI_PROVIDER'] || 'openai,gemini,groq')
-    .toLowerCase()
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const out: ProviderName[] = [];
-  for (const p of raw) {
-    if ((p === 'openai' || p === 'gemini' || p === 'groq') && !out.includes(p)) out.push(p);
-  }
-  for (const p of ['openai','gemini','groq'] as ProviderName[]) if (!out.includes(p)) out.push(p);
-  return out;
+  // BridgeMate is OpenAI-only by product requirement.
+  return ['openai'];
 }
 
 function isRetryableProviderError(err: any): boolean {
@@ -119,29 +110,21 @@ function extractResponsesText(data: any): string {
 
 async function callOpenAI(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
   const key = process.env['OPENAI_API_KEY']?.trim();
-  if (!key) throw Object.assign(new Error('OpenAI not configured (missing OPENAI_API_KEY).'), { status: 400, code: 'missing_api_key', provider: 'openai' });
-  const configured = process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini';
-  const models = Array.from(new Set([configured, 'gpt-4o-mini'].filter(Boolean)));
-  let lastErr: any = null;
-  for (const modelName of models) {
-    const res = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({ model: modelName, instructions, input, temperature: options.temperature ?? 0.7, max_output_tokens: options.maxTokens ?? 1024 }),
-    });
-    if (!res.ok) {
-      const payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
-      const err = buildSanitizedProviderError('OpenAI', res.status, payload, modelName);
-      lastErr = err;
-      if ((res.status === 400 || res.status === 404) && /model/i.test(err.message)) continue;
-      throw err;
-    }
-    const data: any = await res.json().catch(() => ({}));
-    const text = extractResponsesText(data);
-    if (!text) throw Object.assign(new Error('OpenAI Responses API returned an empty response.'), { status: 502, provider: 'openai' });
-    return { text, provider: 'openai', model: modelName, language };
+  if (!key) throw Object.assign(new Error('OpenAI is not configured (missing OPENAI_API_KEY).'), { status: 503, code: 'missing_api_key', provider: 'openai' });
+  const modelName = (process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini');
+  const res = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    body: JSON.stringify({ model: modelName, instructions, input, temperature: options.temperature ?? 0.6, max_output_tokens: options.maxTokens ?? 1200 }),
+  });
+  if (!res.ok) {
+    const payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
+    throw buildSanitizedProviderError('OpenAI', res.status, payload, modelName);
   }
-  throw lastErr || Object.assign(new Error('OpenAI request failed.'), { provider: 'openai' });
+  const data: any = await res.json().catch(() => ({}));
+  const text = extractResponsesText(data);
+  if (!text) throw Object.assign(new Error('OpenAI Responses API returned an empty response.'), { status: 502, provider: 'openai', code: 'empty_response' });
+  return { text, provider: 'openai', model: modelName, language };
 }
 
 async function callGemini(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
@@ -216,30 +199,27 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<Ai
     .map((m) => ({ role: m.role, content: m.content.trim() }));
   if (input.length === 0) throw new Error('AI request is missing message content.');
 
-  const priority = getProviderPriority();
-  const errors: any[] = [];
-  for (const provider of priority) {
-    try {
-      if (provider === 'openai') return await callOpenAI(options, instructions, input, language);
-      if (provider === 'gemini') return await callGemini(options, instructions, input, language);
-      if (provider === 'groq') return await callGroq(options, instructions, input, language);
-    } catch (e: any) {
-      const err = e instanceof Error ? e : new Error(String(e));
-      (err as any).provider = (err as any).provider || provider;
-      errors.push(err);
-      // continue to next provider on retryable/config/quota/model errors
-      if (!isRetryableProviderError(err)) {
-        // still try next provider for robustness
-      }
-      continue;
-    }
+  try {
+    // OpenAI-only by requirement. No Gemini/Groq/Ollama fallback.
+    return await callOpenAI(options, instructions, input, language);
+  } catch (e: any) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    const status = Number((err as any).status || 0);
+    const code = String((err as any).code || '').toLowerCase();
+    const type = String((err as any).type || '').toLowerCase();
+    const msg = String((err as any).message || '').toLowerCase();
+    const quota = status === 429 && /(insufficient_quota|credit_balance_exhausted|quota|billing|credit)/i.test(code + ' ' + type + ' ' + msg);
+    const out: any = new Error(
+      quota
+        ? 'BridgeMate is temporarily unavailable because the OpenAI service quota is currently exhausted. Please try again later.'
+        : (String((err as any).message || '').trim() || 'BridgeMate is temporarily unavailable. Please try again later.')
+    );
+    out.code = (err as any).code;
+    out.type = (err as any).type;
+    out.status = (err as any).status || 503;
+    out.provider = 'openai';
+    throw out;
   }
-
-  const summary = errors.map((e: any) => ((e.provider || 'provider') + ': ' + e.message)).join(' | ');
-  const last: any = errors[errors.length - 1] || new Error('No AI provider available.');
-  const out: any = new Error('All AI providers failed. ' + summary);
-  out.code = last.code; out.type = last.type; out.status = last.status; out.provider = last.provider;
-  throw out;
 }
 
 /**
