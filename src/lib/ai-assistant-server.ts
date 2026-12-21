@@ -265,7 +265,7 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
         /<category[^>]*term="([^"]+)"/i.exec(entryXml);
       const journalOrCategory = catMatch ? `arXiv [${catMatch[1]}]` : 'arXiv Academic Archive';
 
-      pdfUrl: string | undefined;
+      let pdfUrl: string | undefined;
       const pdfMatch = /<link[^>]*title="pdf"[^>]*href="([^"]+)"/i.exec(entryXml) ||
         /<link[^>]*href="([^"]+)"[^>]*title="pdf"/i.exec(entryXml);
       if (pdfMatch) {
@@ -276,8 +276,15 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
 
       const sourceLink = rawId || (pdfUrl ? pdfUrl.replace('/pdf/', '/abs/').replace('.pdf', '') : 'https://arxiv.org');
 
-      pdfUrl,
+      papers.push({
+        id: rawId,
+        title,
+        authors,
+        year,
+        abstract,
+        journalOrCategory,
         sourceLink,
+        pdfUrl,
         isVerifiedAcademic: true,
       });
     }
