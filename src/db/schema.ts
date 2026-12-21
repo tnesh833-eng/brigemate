@@ -464,7 +464,7 @@ export const communityPostComments = pgTable('community_post_comments', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
-export const customerOrders = pgTable('customer_orders', {
+export const customerOrderConfig = pgTable('customer_orders', {
   id: serial('id').primaryKey(),
   inquiryCode: text('inquiry_code').notNull().unique(),
   linkedinSub: text('linkedin_sub').notNull(),
