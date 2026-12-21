@@ -99,8 +99,15 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<Ai
           throw new Error('AI service authentication failed. Please configure valid OpenAI API key.');
         }
         if (res.status === 429) {
-          console.warn('OpenAI API rate limit hit, trying again...');
-          // Could add retry logic here
+          const errCode = errData?.error?.code || '';
+          const errType = errData?.error?.type || '';
+          if (errCode === 'insufficient_quota' || errType === 'insufficient_quota') {
+            throw new Error('OpenAI API quota/billing is exhausted for the configured key. Please add billing or use a key with available quota.');
+          }
+          throw new Error('OpenAI rate limit reached temporarily. Please retry in a moment.');
+        }
+        if ((res.status === 400 || res.status === 404) && /model/i.test(errMsg + ' ' + (errData?.error?.code || ''))) {
+          throw new Error('Configured OpenAI model is invalid or unavailable. Set OPENAI_MODEL to a valid model such as gpt-4o-mini.');
         }
         throw new Error(errMsg);
       }
