@@ -5908,6 +5908,8 @@ async function startServer() {
 
 if (process.env.VERCEL) {
   mountSpaStatic();
+  // Export Express app for Vercel serverless function handling
+  module.exports = app;
 } else {
   startServer().catch((err) => {
     console.error('Fatal server startup error:', err);
