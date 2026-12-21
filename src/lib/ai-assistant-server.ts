@@ -89,23 +89,18 @@ export async function callAiCompletion(options: AiCompletionOptions): Promise<Ai
       // ---------------------------------------------------------
 
       if (!res.ok) {
+        // Try to parse error as JSON for better messaging
         const errData = await res.json().catch(() => ({}));
-        const errCode = errData?.error?.code || '';
-        const errType = errData?.error?.type || '';
-        const errMsg = errData?.error?.message || `OpenAI API error: ${res.status}`;
-        console.error('OpenAI API error:', { status: res.status, type: errType, code: errCode });
-
-        if (res.status === 401 || res.status === 403) {
-          throw new Error('AI service authentication failed. Please configure a valid OpenAI API key.');
+        const errMsg = errData.error?.message || `OpenAI API error: ${res.status}`;
+        
+        // Don't fall back to Gemini on certain errors - log and return friendly message
+        if (res.status === 401) {
+          console.error('OpenAI API authentication failed - check OPENAI_API_KEY');
+          throw new Error('AI service authentication failed. Please configure valid OpenAI API key.');
         }
         if (res.status === 429) {
-          if (errCode === 'insufficient_quota' || errType === 'insufficient_quota') {
-            throw new Error('OpenAI API quota/billing is exhausted for the configured key. Please add billing or use a key with available quota.');
-          }
-          throw new Error('OpenAI rate limit reached temporarily. Please retry in a moment.');
-        }
-        if (res.status >= 500) {
-          throw new Error('OpenAI service is temporarily unavailable. Please try again later.');
+          console.warn('OpenAI API rate limit hit, trying again...');
+          // Could add retry logic here
         }
         throw new Error(errMsg);
       }
@@ -270,7 +265,7 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
         /<category[^>]*term="([^"]+)"/i.exec(entryXml);
       const journalOrCategory = catMatch ? `arXiv [${catMatch[1]}]` : 'arXiv Academic Archive';
 
-      let pdfUrl: string | undefined;
+      pdfUrl: string | undefined;
       const pdfMatch = /<link[^>]*title="pdf"[^>]*href="([^"]+)"/i.exec(entryXml) ||
         /<link[^>]*href="([^"]+)"[^>]*title="pdf"/i.exec(entryXml);
       if (pdfMatch) {
@@ -281,15 +276,8 @@ export async function searchAcademicPapers(query: string, maxResults = 8): Promi
 
       const sourceLink = rawId || (pdfUrl ? pdfUrl.replace('/pdf/', '/abs/').replace('.pdf', '') : 'https://arxiv.org');
 
-      papers.push({
-        id: rawId || `paper-${papers.length + 1}`,
-        title,
-        authors: authors.length > 0 ? authors : ['Academic Contributor'],
-        year,
-        abstract,
-        journalOrCategory,
+      pdfUrl,
         sourceLink,
-        pdfUrl,
         isVerifiedAcademic: true,
       });
     }
@@ -419,8 +407,8 @@ function parseArxivXml(xml: string): any[] {
 }
 
 // In-memory cache for the "latest papers" feed (shared per serverless instance)
-let latestPapersCache: { fetchedAt: number; papers: any[] } | null = null;
-const LATEST_PAPERS_TTL_MS = 10 * 60 * 1000;
+// (deduped cache declaration)
+// (deduped ttl)
 
 /**
  * Fetches the newest academic papers from arXiv across AI / ML / CS categories,
