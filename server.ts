@@ -47,6 +47,25 @@ import {
   DEFAULT_SITE_CONFIG,
   ensureBaselineSeed,
 } from './src/db/seed.ts';
+import { STORAGE_BUCKET, downloadStorageObject, isStoredObjectRef, isSupabaseStorageConfigured, parseStoredObjectRef, uploadBufferToStorage } from './src/lib/supabase-storage.ts';
+
+function resolveStoredUrl(value: unknown): string {
+  const v = String(value ?? '').trim();
+  if (!v) return '';
+  if (isStoredObjectRef(v)) {
+    return `/api/storage/object?ref=${encodeURIComponent(v)}`;
+  }
+  return v;
+}
+
+function resolveStoredUrlFields<T extends Record<string, any>>(obj: T, fields: string[]): T {
+  if (!obj || typeof obj !== 'object') return obj;
+  const out: any = { ...obj };
+  for (const f of fields) {
+    if (typeof out[f] === 'string' && out[f]) out[f] = resolveStoredUrl(out[f]);
+  }
+  return out;
+}
 import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
@@ -182,34 +201,46 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
-async function uploadToSupabaseStorageIfConfigured(fileBuffer: Buffer, mimeType: string, originalName: string): Promise<string | null> {
-  const supabaseUrl = (process.env['SUPABASE_URL'] || '').replace(/\/$/, '');
-  const serviceKey = process.env['SUPABASE_SERVICE_ROLE_KEY'] || process.env['SUPABASE_SERVICE_KEY'] || '';
-  const bucket = process.env['SUPABASE_STORAGE_BUCKET'] || 'uploads';
-  if (!supabaseUrl || !serviceKey) return null;
+app.get('/api/storage/object', async (req: Request, res: Response) => {
   try {
-    const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 80) || 'upload';
-    const objectPath = `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`;
-    const uploadRes = await fetch(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeURIComponent(objectPath)}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${serviceKey}`,
-        'Content-Type': mimeType || 'application/octet-stream',
-        'x-upsert': 'true',
-      },
-      body: new Uint8Array(fileBuffer),
-    });
-    if (!uploadRes.ok) {
-      const text = await uploadRes.text().catch(() => '');
-      console.warn('Supabase storage upload failed:', uploadRes.status, text.slice(0, 120));
-      return null;
+    const ref = String(req.query.ref ?? '').trim();
+    const parsed = parseStoredObjectRef(ref);
+    if (!parsed) {
+      res.status(400).json({ error: 'Invalid storage reference.' });
+      return;
     }
-    return `${supabaseUrl}/storage/v1/object/public/${bucket}/${objectPath}`;
-  } catch (err) {
-    console.warn('Supabase storage upload error:', err);
-    return null;
+
+    // Access control: docs/private require auth/admin; public media folders are readable.
+    const isPublicFolder = /^(images|public|showcase|community|videos|avatars|services|opportunities|portfolio|thumbnails)\//.test(parsed.path);
+    if (!isPublicFolder) {
+      const authed = (await isFirebaseAdminRequest(req)) || Boolean(await getLinkedInUserFromRequest(req));
+      if (!authed) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+    }
+
+    if (!isSupabaseStorageConfigured()) {
+      res.status(503).json({ error: 'Storage is not configured.' });
+      return;
+    }
+
+    const downloaded = await downloadStorageObject(ref);
+    if (!downloaded) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+
+    const arrayBuffer = await downloaded.data.arrayBuffer();
+    const buf = Buffer.from(arrayBuffer);
+    if (downloaded.contentType) res.setHeader('Content-Type', downloaded.contentType);
+    res.setHeader('Cache-Control', isPublicFolder ? 'public, max-age=31536000, immutable' : 'private, max-age=60');
+    res.status(200).send(buf);
+  } catch (error) {
+    console.error('Storage object fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load file.' });
   }
-}
+});
 
 app.post('/api/uploads', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
@@ -218,7 +249,7 @@ app.post('/api/uploads', (req: Request, res: Response) => {
     return;
   }
 
-  uploadMiddleware.single('file')(req, res, (err: unknown) => {
+  uploadMiddleware.single('file')(req, res, async (err: unknown) => {
     if (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'File upload rejected.',
@@ -272,21 +303,42 @@ app.post('/api/uploads', (req: Request, res: Response) => {
 
     // For images, prefer Supabase Storage when configured; fall back to persistent data URL.
     if (isImage || kind === 'image') {
-      void (async () => {
       try {
         const buf = fs.readFileSync(file.path);
         fs.unlink(file.path, () => {});
         const mime = /^image\/(png|jpe?g|webp)$/i.test(file.mimetype || '')
           ? file.mimetype
           : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        const storedUrl = await uploadToSupabaseStorageIfConfigured(buf, mime, file.originalname || 'image');
-        const url = storedUrl || `data:${mime};base64,${buf.toString('base64')}`;
+
+        if (isSupabaseStorageConfigured()) {
+          try {
+            const uploaded = await uploadBufferToStorage({
+              buffer: buf,
+              mimeType: mime,
+              originalName: file.originalname || 'image',
+              folder: 'images',
+            });
+            res.status(201).json({
+              url: resolveStoredUrl(uploaded.ref),
+              path: uploaded.ref,
+              name: file.originalname,
+              size: file.size,
+              mimeType: mime,
+              storage: 'supabase',
+            });
+            return;
+          } catch (storageErr) {
+            console.warn('Supabase image upload failed, falling back to data URL:', storageErr);
+          }
+        }
+
+        const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
         res.status(201).json({
-          url,
+          url: dataUrl,
           name: file.originalname,
           size: file.size,
           mimeType: mime,
-          storage: storedUrl ? 'supabase' : 'data-url',
+          storage: 'data-url',
         });
         return;
       } catch {
@@ -294,9 +346,41 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         res.status(500).json({ error: 'Unable to process uploaded image.' });
         return;
       }
-      })();
-      return;
     }
+
+    // Non-image files (documents etc.) - prefer Supabase Storage when configured.
+    if (isSupabaseStorageConfigured()) {
+      try {
+        const buf = fs.readFileSync(file.path);
+        fs.unlink(file.path, () => {});
+        const uploaded = await uploadBufferToStorage({
+          buffer: buf,
+          mimeType: file.mimetype || 'application/octet-stream',
+          originalName: file.originalname || 'file',
+          folder: 'docs',
+        });
+        res.status(201).json({
+          url: resolveStoredUrl(uploaded.ref),
+          path: uploaded.ref,
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+          storage: 'supabase',
+        });
+        return;
+      } catch (storageErr) {
+        console.warn('Supabase doc upload failed, falling back to local:', storageErr);
+        // fall through to local response below
+      }
+    }
+
+    res.status(201).json({
+      url: `/uploads/${file.filename}`,
+      name: file.originalname,
+      size: file.size,
+      mimeType: file.mimetype,
+      storage: 'local',
+    });
   });
 });
 
@@ -761,10 +845,13 @@ function checkRateLimit(key: string, maxRequests = 20, windowMs = 60_000): boole
 function sanitizeImageInput(input: unknown): string {
   const val = String(input ?? '').trim();
   if (!val) return '';
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length < 4_000_000) {
-    return val;
+  if (isStoredObjectRef(val)) return val;
+  const s: string = val;
+  if (s.startsWith('/api/storage/object?ref=')) return s;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length < 4_000_000) {
+    return s;
   }
-  return sanitizeLocalOrHttpUrl(val);
+  return sanitizeLocalOrHttpUrl(s);
 }
 
 function getSafeFounderPublic(raw: Record<string, unknown>) {
