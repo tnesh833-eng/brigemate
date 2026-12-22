@@ -108,23 +108,95 @@ function extractResponsesText(data: any): string {
   return parts.join('\n').trim();
 }
 
+async function listOpenAIModels(key: string): Promise<string[]> {
+  try {
+    const res = await fetch('https://api.openai.com/v1/models', {
+      headers: { Authorization: 'Bearer ' + key },
+    });
+    if (!res.ok) return [];
+    const data: any = await res.json().catch(() => ({}));
+    const ids = Array.isArray(data?.data) ? data.data.map((m: any) => String(m?.id || '')).filter(Boolean) : [];
+    // Prefer stable text/chat models for Responses API.
+    const preferred = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4.1', 'gpt-5-mini', 'gpt-5', 'o4-mini', 'o3-mini'];
+    const availablePreferred = preferred.filter((m) => ids.includes(m));
+    const otherText = ids.filter((id: string) => /^(gpt|o\d|chatgpt)/i.test(id) && !/audio|realtime|image|transcribe|tts|embed/i.test(id));
+    return Array.from(new Set([...availablePreferred, ...otherText]));
+  } catch {
+    return [];
+  }
+}
+
 async function callOpenAI(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
   const key = process.env['OPENAI_API_KEY']?.trim();
   if (!key) throw Object.assign(new Error('OpenAI is not configured (missing OPENAI_API_KEY).'), { status: 503, code: 'missing_api_key', provider: 'openai' });
-  const modelName = (process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini');
-  const res = await fetch('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({ model: modelName, instructions, input, temperature: options.temperature ?? 0.6, max_output_tokens: options.maxTokens ?? 1200 }),
-  });
-  if (!res.ok) {
-    const payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
-    throw buildSanitizedProviderError('OpenAI', res.status, payload, modelName);
+  const configured = (process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini');
+  const candidates = [configured];
+  let lastErr: any = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const body: any = { model: modelName, instructions, input, max_output_tokens: options.maxTokens ?? 1200 };
+    // Some models reject temperature; only send when explicitly provided or for common defaults.
+    if (typeof options.temperature === 'number') body.temperature = options.temperature;
+    else body.temperature = 0.6;
+    let res = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify(body),
+    });
+    let payload: any = null;
+    if (!res.ok) {
+      payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
+      const err = buildSanitizedProviderError('OpenAI', res.status, payload, modelName);
+      lastErr = err;
+      const msg = String((payload?.error?.message || err.message || '')).toLowerCase();
+      const code = String((payload?.error?.code || err.code || '')).toLowerCase();
+      const param = String((payload?.error?.param || '')).toLowerCase();
+
+      // Remove unsupported params and retry once.
+      if (res.status === 400 && (code === 'unsupported_parameter' || msg.includes('unsupported'))) {
+        const cleaned = { ...body };
+        if (param) delete (cleaned as any)[param];
+        if (msg.includes('temperature')) delete cleaned.temperature;
+        if (msg.includes('max_output_tokens')) delete cleaned.max_output_tokens;
+        const retry = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+          body: JSON.stringify(cleaned),
+        });
+        if (retry.ok) {
+          res = retry;
+          payload = null;
+        } else {
+          payload = await retry.json().catch(async () => ({ error: { message: (await retry.text().catch(()=>'' )).slice(0,200) } }));
+          const retryErr = buildSanitizedProviderError('OpenAI', retry.status, payload, modelName);
+          lastErr = retryErr;
+          // fall through to model fallback below
+          const retryMsg = String((payload?.error?.message || retryErr.message || '')).toLowerCase();
+          if (retry.status === 400 || retry.status === 404) {
+            if (/model/.test(retryMsg) || /unsupported/.test(retryMsg) || /not found/.test(retryMsg)) {
+              const models = await listOpenAIModels(key);
+              for (const m of models) { if (!candidates.includes(m)) candidates.push(m); }
+              if (i === 0 && candidates.length > 1) continue;
+            }
+          }
+          throw retryErr;
+        }
+      } else if ((res.status === 400 || res.status === 404) && (/model/.test(msg) || /not found/.test(msg) || /does not exist/.test(msg) || /unsupported/.test(msg))) {
+        const models = await listOpenAIModels(key);
+        for (const m of models) { if (!candidates.includes(m)) candidates.push(m); }
+        if (i === 0 && candidates.length > 1) continue;
+        throw err;
+      } else {
+        throw err;
+      }
+    }
+    const data: any = await res.json().catch(() => ({}));
+    const text = extractResponsesText(data);
+    if (!text) throw Object.assign(new Error('OpenAI Responses API returned an empty response.'), { status: 502, provider: 'openai', code: 'empty_response' });
+    return { text, provider: 'openai', model: modelName, language };
   }
-  const data: any = await res.json().catch(() => ({}));
-  const text = extractResponsesText(data);
-  if (!text) throw Object.assign(new Error('OpenAI Responses API returned an empty response.'), { status: 502, provider: 'openai', code: 'empty_response' });
-  return { text, provider: 'openai', model: modelName, language };
+  throw lastErr || Object.assign(new Error('OpenAI request failed.'), { provider: 'openai' });
 }
 
 async function callGemini(options: AiCompletionOptions, instructions: string, input: any[], language: 'en'|'ta'|'ta-latn'): Promise<AiCompletionResult> {
