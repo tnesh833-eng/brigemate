@@ -130,7 +130,7 @@ async function callOpenAI(options: AiCompletionOptions, instructions: string, in
   const key = process.env['OPENAI_API_KEY']?.trim();
   if (!key) throw Object.assign(new Error('OpenAI is not configured (missing OPENAI_API_KEY).'), { status: 503, code: 'missing_api_key', provider: 'openai' });
   const configured = (process.env['OPENAI_MODEL']?.trim() || 'gpt-4o-mini');
-  const candidates = [configured];
+  const candidates = [configured, 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-4o', 'gpt-4.1', 'o4-mini', 'o3-mini'].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
   let lastErr: any = null;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -139,11 +139,28 @@ async function callOpenAI(options: AiCompletionOptions, instructions: string, in
     // Some models reject temperature; only send when explicitly provided or for common defaults.
     if (typeof options.temperature === 'number') body.temperature = options.temperature;
     else body.temperature = 0.6;
-    let res = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify(body),
-    });
+    // Supported reasoning setting for reasoning-capable models (Responses API). Unsupported models will be retried without it.
+    if (/^(o\d|gpt-5)/i.test(modelName)) {
+      body.reasoning = { effort: 'medium' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    let res: Response;
+    try {
+      res = await fetch('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      if (err?.name === 'AbortError') {
+        throw Object.assign(new Error('BridgeMate took too long to respond. Please try again.'), { status: 504, code: 'timeout', provider: 'openai' });
+      }
+      throw err;
+    }
+    clearTimeout(timer);
     let payload: any = null;
     if (!res.ok) {
       payload = await res.json().catch(async () => ({ error: { message: (await res.text().catch(()=>'' )).slice(0,200) } }));
@@ -159,11 +176,19 @@ async function callOpenAI(options: AiCompletionOptions, instructions: string, in
         if (param) delete (cleaned as any)[param];
         if (msg.includes('temperature')) delete cleaned.temperature;
         if (msg.includes('max_output_tokens')) delete cleaned.max_output_tokens;
-        const retry = await fetch('https://api.openai.com/v1/responses', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-          body: JSON.stringify(cleaned),
-        });
+        const retryController = new AbortController();
+        const retryTimer = setTimeout(() => retryController.abort(), 60000);
+        let retry: Response;
+        try {
+          retry = await fetch('https://api.openai.com/v1/responses', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+            body: JSON.stringify(cleaned),
+            signal: retryController.signal,
+          });
+        } finally {
+          clearTimeout(retryTimer);
+        }
         if (retry.ok) {
           res = retry;
           payload = null;

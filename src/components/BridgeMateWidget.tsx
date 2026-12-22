@@ -1047,17 +1047,25 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     setChatBusy(true);
 
     try {
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: prompt,
-          language: chatLang,
-          mode: 'chat',
-          sessionId,
-          history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
-        }),
-      });
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 60000);
+      let res: Response;
+      try {
+        res = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            message: prompt,
+            language: chatLang,
+            mode: 'chat',
+            sessionId,
+            history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
+          }),
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'BridgeMate AI service unavailable.');
 
@@ -1077,7 +1085,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
         }
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to connect to BridgeMate.';
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      const message = isTimeout
+        ? 'BridgeMate took too long to respond. Please try again.'
+        : (err instanceof Error ? err.message : 'Unable to connect to BridgeMate.');
       setChatError(message);
       if (fromVoice) {
         setVoiceError(message);
