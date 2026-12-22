@@ -487,18 +487,15 @@ app.post('/api/uploads', (req: Request, res: Response) => {
         });
         return;
       } catch (storageErr) {
-        console.warn('Supabase doc upload failed, falling back to local:', storageErr);
-        // fall through to local response below
+        console.warn('Supabase doc upload failed:', storageErr);
+        fs.unlink(file.path, () => {});
+        res.status(503).json({ error: 'Permanent storage upload failed. Please retry.' , storage:'storage_error' });
+        return;
       }
     }
 
-    res.status(201).json({
-      url: `/uploads/${file.filename}`,
-      name: file.originalname,
-      size: file.size,
-      mimeType: file.mimetype,
-      storage: 'local',
-    });
+    fs.unlink(file.path, () => {});
+    res.status(503).json({ error: 'Permanent storage is not configured. Upload could not be saved.', storage:'not_configured' });
   });
 });
 
