@@ -1048,28 +1048,23 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
     try {
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 60000);
-      let res: Response;
-      try {
-        res = await fetch('/api/ai/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            message: prompt,
-            language: chatLang,
-            mode: 'chat',
-            sessionId,
-            history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
-          }),
-        });
-      } finally {
-        window.clearTimeout(timeoutId);
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'BridgeMate AI service unavailable.');
+      const timeout = setTimeout(() => controller.abort(), 60000);
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: prompt,
+          language: chatLang,
+          mode: 'chat',
+          sessionId,
+          history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
+        }),
+      }).finally(() => clearTimeout(timeout));
+      const data: any = await safeJson(res);
+      if (!res.ok) throw new Error(data?.error || 'BridgeMate AI service unavailable.');
 
-      const replyText = String(data.reply || '').trim();
+            const replyText = String(data.reply || '').trim();
       if (!replyText) throw new Error('BridgeMate returned an empty response.');
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
@@ -1236,6 +1231,18 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     }
   };
 
+  const safeJson = async (res: Response) => {
+    const ct = res.headers.get('content-type') || '';
+    const text = await res.text();
+    if (ct.includes('application/json')) {
+      try { return JSON.parse(text); } catch {}
+    }
+    try { return JSON.parse(text); } catch {
+      const snippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+      throw new Error(snippet || `Request failed (HTTP ${res.status}). Server returned an unexpected response.`);
+    }
+  };
+
   // ==========================================
   // RESEARCH REPORT + LIVE PAPERS
   // ==========================================
@@ -1245,23 +1252,28 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     setResearchBusy(true);
     setResearchError('');
     try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 60000);
       const res = await fetch('/api/ai/research', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           idea: cleanTopic,
           techStack: techStack.trim(),
           language,
-          deep: true,
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to generate research report.');
-      setResearchReport(data.report || 'No report generated.');
-      setResearchPapers(Array.isArray(data.papers) ? data.papers : []);
+      }).finally(() => clearTimeout(timeout));
+      const data: any = await safeJson(res);
+      if (!res.ok) throw new Error(data?.error || 'Failed to generate research report.');
+      setResearchReport(data?.report || 'No report generated.');
+      setResearchPapers(Array.isArray(data?.papers) ? data.papers : []);
       return true;
     } catch (err) {
-      setResearchError(err instanceof Error ? err.message : 'Unable to analyze research concept.');
+      const msg = err instanceof Error && err.name === 'AbortError'
+        ? 'Research took too long (60s). Please try a shorter topic or try again.'
+        : (err instanceof Error ? err.message : 'Unable to analyze research concept.');
+      setResearchError(msg);
       return false;
     } finally {
       setResearchBusy(false);
@@ -1279,8 +1291,8 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     setPapersError('');
     try {
       const res = await fetch(`/api/ai/papers/latest?refresh=${force ? '1' : '0'}&limit=15`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load latest research papers.');
+      const data: any = await safeJson(res);
+      if (!res.ok) throw new Error(data?.error || 'Failed to load latest research papers.');
       const list: AcademicPaper[] = Array.isArray(data.papers) ? data.papers : [];
       setPapers(list);
       setPapersSource('latest');
