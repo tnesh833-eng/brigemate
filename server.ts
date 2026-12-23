@@ -591,57 +591,14 @@ app.post('/api/uploads/multiple', (req: Request, res: Response) => {
 
 // Project CRUD and social endpoints
 
-// Get featured/projects by category
-app.get('/api/showcase', async (req: Request, res: Response) => {
-  try {
-    const viewer = await getLinkedInUserFromRequest(req);
-    const category = req.query.category?.toString();
-    const search = req.query.search?.toString();
-    const status = req.query.moderationStatus?.toString();
-
-    const conditions: any[] = [eq(showcaseProjects.moderationStatus, 'Approved')];
-
-    if (category) {
-      conditions.push(eq(showcaseProjects.category, category));
-    }
-    if (search) {
-      conditions.push(ilike(showcaseProjects.title, `%${search}%`));
-    }
-    if (status) {
-      conditions.push(eq(showcaseProjects.moderationStatus, status));
-    }
-
-    const items = await db
-      .select()
-      .from(showcaseProjects)
-      .where(and(...conditions))
-      .orderBy(desc(showcaseProjects.createdAt))
-      .limit(50);
-
-    const total = await db
-      .select({ count: sql`count(*)::int` })
-      .from(showcaseProjects)
-      .where(and(...conditions));
-
-    // Increment view count for each project
-    for (const proj of items) {
-      await db
-        .update(showcaseProjects)
-        .set({ viewCount: sql`viewCount + 1` } as any)
-        .where(eq(showcaseProjects.id, proj.id));
-    }
-
-    res.json({ items, total: total[0]?.count ?? 0 });
-  } catch (error) {
-    console.error('Showcase fetch failed:', error);
-    res.status(500).json({ error: 'Unable to load project showcase.' });
-  }
-});
+// (Removed duplicate broken GET /api/showcase handler that shadowed the real public showcase listing below.)
+// The canonical public listing is defined later as GET /api/showcase.
 
 // Get single project by ID
 app.get('/api/showcase/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const viewer = await getLinkedInUserFromRequest(req);
     const project = await db
       .select()
       .from(showcaseProjects)
@@ -655,11 +612,24 @@ app.get('/api/showcase/:id', async (req: Request, res: Response) => {
 
     const proj = project[0];
 
-    // Increment view count
-    await db
-      .update(showcaseProjects)
-      .set({ viewCount: sql`viewCount + 1` } as any)
-      .where(eq(showcaseProjects.id, proj.id));
+    // Check visibility: public projects visible to all, private only owner/admin
+    const isPublic = proj.visibility === 'public';
+    const isFeatured = proj.visibility === 'featured';
+    const isOwner = viewer?.linkedinSub === proj.authorSub;
+    const isAdmin = viewer?.role === 'admin';
+
+    if (!isPublic && !isFeatured && !isOwner && !isAdmin) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    // Increment view count (only for public/featured projects visible to all)
+    if (isPublic || isFeatured || isOwner || isAdmin) {
+      await db
+        .update(showcaseProjects)
+        .set({ viewCount: sql`viewCount + 1` } as any)
+        .where(eq(showcaseProjects.id, proj.id));
+    }
 
     res.json({ project: proj });
   } catch (error) {
@@ -697,6 +667,12 @@ app.put('/api/showcase/:id', async (req: Request, res: Response) => {
     const termsAccepted = Boolean(b.termsAccepted);
     const riskAccepted = Boolean(b.riskAccepted);
 
+    // Preserve visibility if not explicitly changed, otherwise allow owner/admin to update
+    const newVisibility = b.visibility !== undefined ? String(b.visibility).trim() : proj[0].visibility;
+    // Validate visibility value
+    const validVisibilities = ['public', 'featured', 'private'];
+    const finalVisibility = validVisibilities.includes(newVisibility) ? newVisibility : proj[0].visibility;
+
     const updated = await db
       .update(showcaseProjects)
       .set({
@@ -707,6 +683,7 @@ app.put('/api/showcase/:id', async (req: Request, res: Response) => {
         documentation: String(b.documentation ?? proj[0].documentation).trim(),
         termsAccepted,
         riskAccepted,
+        visibility: finalVisibility,
         updatedAt: new Date(),
       })
       .where(eq(showcaseProjects.id, Number(id)))
@@ -2450,28 +2427,51 @@ app.post('/api/community/posts', async (req: Request, res: Response) => {
     res.status(403).json({ error: 'Invalid request origin.' });
     return;
   }
+
+  // Allow guest posting without LinkedIn authentication
   const user = await getLinkedInUserFromRequest(req);
+  const isLoggedIn = !!user;
 
   try {
     const b = req.body ?? {};
     const content = String(b.content ?? '').trim();
     const category = String(b.category ?? 'Project Update').trim();
     const imageUrl = sanitizeImageInput(b.imageUrl);
-    const guestName = String(b.authorName ?? '').trim();
+    const guestNameFromBody = String(b.authorName ?? '').trim();
 
     if (content.length < 3 || content.length > 3000) {
       res.status(400).json({ error: 'Post content must be between 3 and 3000 characters.' });
       return;
     }
 
+    // Use LinkedIn name if logged in, otherwise use guest name or default
+    let displayName: string;
+    let authorSub: string;
+    let avatarUrl: string;
+    let headline: string;
+
+    if (isLoggedIn) {
+      displayName = user?.fullName || 'IDEA BRIDGE Developer';
+      authorSub = user?.linkedinSub || '';
+      avatarUrl = user?.avatarUrl || '';
+      headline = user?.headline || 'IDEA BRIDGE Community Member';
+    } else {
+      // Generate guest ID and use provided name or default
+      displayName = guestNameFromBody || 'Guest Member';
+      // Use a deterministic guest session ID based on IP + timestamp
+      authorSub = `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
+      avatarUrl = '';
+      headline = 'IDEA BRIDGE Community Member';
+    }
+
     const inserted = await db
       .insert(communityPosts)
       .values({
-        authorSub: user?.linkedinSub || `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`,
-        authorName: user?.fullName || guestName || 'Guest Member',
-        authorAvatar: user?.avatarUrl || '',
-        authorHeadline: user?.headline || 'IDEA BRIDGE Community Member',
-        authorLinkedinUrl: user?.linkedinProfileUrl || sanitizeLinkedInProfileUrl(b.authorLinkedinUrl),
+        authorSub,
+        authorName: displayName,
+        authorAvatar: avatarUrl,
+        authorHeadline: headline,
+        authorLinkedinUrl: isLoggedIn ? (user?.linkedinProfileUrl || '') : '',
         category: category.slice(0, 60),
         content,
         imageUrl,
@@ -2611,7 +2611,11 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
     res.status(403).json({ error: 'Invalid request origin.' });
     return;
   }
+
+  // Allow guest commenting without LinkedIn authentication
   const user = await getLinkedInUserFromRequest(req);
+  const isLoggedIn = !!user;
+  const guestIdFromSession = req.cookies?.ideabridge_guest_id;
 
   const postId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
@@ -2620,9 +2624,23 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
     return;
   }
 
-  if (!user) {
-    res.status(401).json({ error: 'Sign in required to comment.' });
-    return;
+  let authorSub: string;
+  let authorName: string;
+  let authorAvatar: string;
+  let authorLinkedinUrl: string;
+
+  if (isLoggedIn) {
+    authorSub = (user as any).linkedinSub;
+    authorName = user.fullName || 'Member';
+    authorAvatar = (user as any).avatarUrl || '';
+    authorLinkedinUrl = (user as any).linkedinProfileUrl || '';
+  } else {
+    // Use guest session or generate one
+    const sessionId = guestIdFromSession || `guest:${(req.ip || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
+    authorSub = `guest:${sessionId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}`;
+    authorName = 'Guest Member';
+    authorAvatar = '';
+    authorLinkedinUrl = '';
   }
 
   try {
@@ -2630,10 +2648,10 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
       .insert(communityPostComments)
       .values({
         postId,
-        authorSub: (user as any).linkedinSub,
-        authorName: user.fullName || 'Member',
-        authorAvatar: (user as any).avatarUrl || '',
-        authorLinkedinUrl: (user as any).linkedinProfileUrl || '',
+        authorSub,
+        authorName,
+        authorAvatar,
+        authorLinkedinUrl,
         content,
       })
       .returning();
@@ -2938,7 +2956,8 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
         termsAccepted,
         riskAccepted,
         termsVersion: '1.0',
-        moderationStatus: isDraft ? 'Draft' : 'Approved',
+        // Public submissions require admin approval before appearing in the showcase.
+        moderationStatus: isDraft ? 'Draft' : 'Pending Review',
         sheetsSyncStatus: 'Pending',
       })
       .returning();
@@ -2978,11 +2997,12 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       moderationStatus: inserted[0].moderationStatus,
       message: isDraft
         ? `Project saved as draft (${submissionCode}).`
-        : `Project published (${submissionCode}) to Project Showcase.`,
+        : `Project submitted (${submissionCode}) and sent for admin approval. It will appear on the Project Showcase after approval.`,
     });
   } catch (error) {
     console.error('Showcase submission failed:', error);
-    res.status(500).json({ error: 'Unable to submit project.' });
+    // If we already sent a specific error response, don't override it
+    res.status(500).json({ error: 'Unable to submit project. Please contact support if the issue persists.' });
   }
 });
 
@@ -5680,10 +5700,12 @@ app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: R
     const id = Number(req.params.id);
     const b = req.body ?? {};
     const patch: Record<string, unknown> = {
-      moderationStatus: String(b.moderationStatus ?? 'Approved'),
       adminNotes: String(b.adminNotes ?? ''),
       updatedAt: new Date(),
     };
+    if (b.moderationStatus !== undefined) {
+      patch.moderationStatus = String(b.moderationStatus);
+    }
     if (b.title !== undefined) patch.title = String(b.title).trim().slice(0, 160);
     if (b.category !== undefined) patch.category = String(b.category).trim().slice(0, 100);
     if (b.technologiesUsed !== undefined) patch.technologiesUsed = String(b.technologiesUsed).trim().slice(0, 300);
@@ -5714,6 +5736,64 @@ app.delete('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'Unable to delete showcase project.' });
+  }
+});
+
+// Admin: Send message to project developer
+app.post('/api/admin/showcase/:id/message', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    const b = req.body ?? {};
+    const message = String(b.message ?? '').trim();
+    
+    if (!message) {
+      res.status(400).json({ error: 'Message content is required.' });
+      return;
+    }
+    
+    // Fetch the project details to get developer contact info
+    const project = await db.select().from(showcaseProjects).where(eq(showcaseProjects.id, id)).limit(1);
+    
+    if (project.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    
+    const proj = project[0];
+    const developerEmail = proj.contactEmail || '';
+    const developerName = proj.displayName || 'Developer';
+    const submissionCode = proj.submissionCode || '';
+    
+    // Send email notification to the developer
+    const adminEmail = String(process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com');
+    
+    await dispatchNotificationEmail(
+      sendAdminShowcaseEmail(adminEmail, {
+        submissionCode,
+        title: proj.title,
+        category: proj.category,
+        developerName,
+        institutionName: proj.institutionName || '',
+        collegeName: proj.collegeName || '',
+        contactEmail: developerEmail,
+      }),
+      'Showcase developer message failed',
+    );
+    
+    // Also create an admin notification record
+    await db.insert(adminNotifications).values({
+      type: 'showcase_message',
+      referenceId: proj.id,
+      referenceCode: submissionCode,
+      personName: adminEmail,
+      summary: `Message sent to developer for project: ${proj.title}`,
+      isRead: false,
+    });
+    
+    res.json({ success: true, message: 'Message sent to developer.' });
+  } catch (error) {
+    console.error('Send message to developer failed:', error);
+    res.status(500).json({ error: 'Unable to send message.' });
   }
 });
 

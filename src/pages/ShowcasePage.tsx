@@ -89,6 +89,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     screenshots: [] as string[],
     documentationFiles: [] as Array<{ name: string; url: string }>,
     bookmarked: false,
+    projectVisibility: 'public',
   });
 
   useEffect(() => {
@@ -227,6 +228,27 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
       setSubmitMessage({ ok: false, text: 'You must read and accept the Project Showcase Terms & Conditions.' });
       return;
     }
+    // Client-side validation before submission
+    if (!form.title.trim()) {
+      setSubmitMessage({ ok: false, text: 'Project name is required.' });
+      return;
+    }
+    if (!form.category) {
+      setSubmitMessage({ ok: false, text: 'Category is required.' });
+      return;
+    }
+    if (!form.contactEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.contactEmail)) {
+      setSubmitMessage({ ok: false, text: 'A valid contact email is required.' });
+      return;
+    }
+    if (!form.summary.trim() || form.summary.trim().length < 10) {
+      setSubmitMessage({ ok: false, text: 'Short description must be at least 10 characters.' });
+      return;
+    }
+    if (!form.displayName.trim()) {
+      setSubmitMessage({ ok: false, text: 'Your full name is required.' });
+      return;
+    }
     setSubmitting(true);
     setSubmitMessage(null);
     try {
@@ -244,12 +266,16 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Submission failed.');
+      if (!res.ok) {
+        // Show specific error from backend, or generic message if none provided
+        const backendError = data.error || (res.status === 429 ? 'Too many submissions. Please wait a minute before trying again.' : 'Submission failed.');
+        throw new Error(backendError);
+      }
       setSubmitMessage({
         ok: true,
         submissionCode: data.submissionCode,
         createdAt: data.createdAt,
-        text: data.message || 'Project published to Project Showcase.',
+        text: data.message || 'Project submitted for admin approval. It will appear on the Project Showcase after approval.',
       });
       setForm({
         title: '',
@@ -269,6 +295,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
         screenshots: [],
         documentationFiles: [],
         bookmarked: false,
+        projectVisibility: 'public',
       });
       await loadProjects();
     } catch (err) {
@@ -628,6 +655,20 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                         {c}
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                    {s.visibility}
+                  </label>
+                  <select
+                    value={form.projectVisibility}
+                    onChange={(e) => setForm({ ...form, projectVisibility: e.target.value as 'public' | 'featured' | 'private' })}
+                    className="w-full px-3 py-2.5 rounded-lg border border-[#CBD5E1]/40 text-sm bg-white"
+                  >
+                    <option value="public">{s.publicProject}</option>
+                    <option value="featured">{s.featuredProject}</option>
+                    <option value="private">{s.privateProject}</option>
                   </select>
                 </div>
               </div>

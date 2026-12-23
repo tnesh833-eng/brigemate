@@ -43,6 +43,8 @@ export const ShowcaseManager: React.FC<{
   const [exportError, setExportError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [editingProject, setEditingProject] = useState<ShowcaseProject | null>(null);
+  const [messageModal, setMessageModal] = useState<{ projectId?: number; message: string } | null>(null);
+  const [sendingMessage, setSendingMessage] = useState(false);
   const [editDraft, setEditDraft] = useState({
     title: '',
     category: '',
@@ -77,6 +79,10 @@ export const ShowcaseManager: React.FC<{
       }),
     });
     await onRefresh();
+  };
+
+  const openMessageModal = (proj: ShowcaseProject) => {
+    setMessageModal({ projectId: proj.id, message: '' });
   };
 
   const openEdit = (p: ShowcaseProject) => {
@@ -114,6 +120,23 @@ export const ShowcaseManager: React.FC<{
     await authFetch(`/api/admin/showcase/${id}`, { method: 'DELETE' });
     setConfirmDeleteId(null);
     await onRefresh();
+  };
+
+  const sendMessage = async (projId: number, message: string) => {
+    setSendingMessage(true);
+    try {
+      await authFetch(`/api/admin/showcase/${projId}/message`, {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      });
+      setMessageModal(null);
+      setSendingMessage(false);
+      await onRefresh();
+    } catch (error) {
+      setSendingMessage(false);
+      // Show error - we'll just clear the modal for now
+      setMessageModal(null);
+    }
   };
 
   const handleExport = async (format: 'xlsx' | 'csv') => {
@@ -270,6 +293,14 @@ export const ShowcaseManager: React.FC<{
                   >
                     <X className="w-3.5 h-3.5" />
                     Reject
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openMessageModal(p)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#3B82F6]/50 text-[#2563EB] text-xs font-semibold cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Message
                   </button>
                   <button
                     type="button"
@@ -510,7 +541,68 @@ export const ShowcaseManager: React.FC<{
           </form>
         </div>
       )}
+      
+      {/* Message Modal */}
+      {messageModal && (
+        <div className="fixed inset-0 z-50 bg-[#0B1320]/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            className="bg-white border border-[#CBD5E1]/40 rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-6 space-y-4"
+            onSubmit={async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (!messageModal?.projectId || sendingMessage) return;
+              await sendMessage(messageModal.projectId, messageModal.message);
+            }}
+          >
+            <div className="flex items-center justify-between border-b border-[#DCE3EE] pb-3">
+              <h3 className="font-display text-xl font-semibold text-[#0F172A]">
+                Message Project Developer
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMessageModal(null)}
+                className="p-1.5 rounded-lg hover:bg-[#EEF3F8]"
+                aria-label="Close message modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
+            <div className="space-y-3">
+              <p className="text-xs text-[#334155]/75">
+                Send a message to the project developer ({messageModal.projectId ? 
+                  `Submission Code: ${messageModal.projectId}` : 
+                  `Project ID: ${messageModal.projectId}`})
+              </p>
+              <textarea
+                placeholder="Write your message to the developer..."
+                value={messageModal.message}
+                onChange={(e) => setMessageModal({ ...messageModal, message: e.target.value })}
+                rows={4}
+                className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1]/40 bg-[#0B1320] text-white resize-none text-sm"
+                disabled={sendingMessage}
+              />
+            </div>
+
+            <div className="flex gap-3 pt-4">
+              <button
+                type="submit"
+                disabled={sendingMessage}
+                className="flex-1 px-3 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] cursor-pointer"
+              >
+                {sendingMessage ? 'Sending...' : 'Send Message'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMessageModal(null)}
+                className="px-3 py-2 rounded-lg border border-[#CBD5E1]/40 text-xs font-semibold text-[#0F172A] hover:bg-[#EEF3F8] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      
       {/* Delete Confirmation Modal */}
       {confirmDeleteId !== null && (
         <div className="fixed inset-0 z-50 bg-[#0B1320]/60 backdrop-blur-xs flex items-center justify-center p-4">

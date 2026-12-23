@@ -239,6 +239,7 @@ export const clientInquiries = pgTable('client_inquiries', {
   eligibilityStatus: text('eligibility_status').notNull().default('Pending Review'),
   sheetsSyncStatus: text('sheets_sync_status').notNull().default('Pending'),
   adminNotes: text('admin_notes').notNull().default(''),
+  visibility: text('visibility').notNull().default('public'), // 'public' | 'featured' | 'private'
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -267,6 +268,7 @@ export const projectRequirements = pgTable('project_requirements', {
   status: text('status').notNull().default('New'), // 'New' | 'Reviewing' | 'Contacted' | 'Accepted' | 'Rejected' | 'Completed'
   sheetsSyncStatus: text('sheets_sync_status').notNull().default('Pending'),
   adminNotes: text('admin_notes').notNull().default(''),
+  visibility: text('visibility').notNull().default('public'), // 'public' | 'featured' | 'private'
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -285,6 +287,7 @@ export const callBookings = pgTable('call_bookings', {
   notes: text('notes').notNull().default(''),
   status: text('status').notNull().default('Requested'), // 'Requested' | 'Confirmed' | 'Completed' | 'Cancelled'
   adminNotes: text('admin_notes').notNull().default(''),
+  visibility: text('visibility').notNull().default('public'), // 'public' | 'featured' | 'private'
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -402,9 +405,10 @@ export const showcaseProjects = pgTable('showcase_projects', {
   termsAccepted: boolean('terms_accepted').notNull().default(false),
   riskAccepted: boolean('risk_accepted').notNull().default(false),
   termsVersion: text('terms_version').notNull().default('1.0'),
-  moderationStatus: text('moderation_status').notNull().default('Approved'),
+  moderationStatus: text('moderation_status').notNull().default('Pending Review'),
   sheetsSyncStatus: text('sheets_sync_status').notNull().default('Pending'),
   adminNotes: text('admin_notes').notNull().default(''),
+  visibility: text('visibility').notNull().default('public'), // 'public' | 'featured' | 'private'
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

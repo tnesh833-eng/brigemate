@@ -55,6 +55,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const [feedNotice, setFeedNotice] = useState('');
   const [guestId] = useState<string>(() => { try { const k='ideabridge_guest_id'; const e=window.localStorage.getItem(k); if(e) return e; const c=`guest_${Date.now()}_${Math.random().toString(36).slice(2,8)}`; window.localStorage.setItem(k,c); return c; } catch { return `guest_${Date.now()}`; } });
   const [guestName, setGuestName] = useState<string>(() => { try { return window.localStorage.getItem('ideabridge_guest_name')||''; } catch { return ''; } });
+  const [guestDisplayName, setGuestDisplayName] = useState<string>(() => { try { return window.localStorage.getItem('ideabridge_guest_display')||''; } catch { return ''; } });
   const [savedPostIds, setSavedPostIds] = useState<number[]>(() => { try { const v=JSON.parse(window.localStorage.getItem('ideabridge_saved_posts')||'[]'); return Array.isArray(v)?v:[]; } catch { return []; } });
   const [menuPostId, setMenuPostId] = useState<number | null>(null);
 
@@ -118,13 +119,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
       setComposerError('Please write at least a short update before posting.');
       return;
     }
-    const displayName = (user?.fullName || guestName || '').trim() || 'Guest Member';
-    try { window.localStorage.setItem('ideabridge_guest_name', guestName.trim()); } catch {}
+    // Use LinkedIn name if logged in, otherwise use saved guest display name
+    const displayName = user?.fullName || (guestDisplayName.trim() || '').trim() || 'Guest Member';
+    try { window.localStorage.setItem('ideabridge_guest_display', guestDisplayName.trim()); } catch {}
     setPublishing(true);
     try {
       const res = await fetch('/api/community/posts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-guest-id': guestId },
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           category: composerCategory,
@@ -155,7 +157,6 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
       const res = await fetch(`/api/community/posts/${postId}/like`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'x-guest-id': guestId },
       });
       const data = await res.json();
       if (!res.ok) {
@@ -177,10 +178,6 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const handleAddComment = async (postId: number, e: React.FormEvent) => {
     e.preventDefault();
     setFeedNotice('');
-    if (!connected) {
-      setFeedNotice('Sign in with LinkedIn to comment on community posts.');
-      return;
-    }
     const text = (commentInputs[postId] || '').trim();
     if (!text) return;
 
@@ -189,7 +186,6 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ content: text }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -408,13 +404,18 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
               </div>
 
               {!connected && (
-                <input
-                  type="text"
-                  value={guestName}
-                  onChange={(e)=>setGuestName(e.target.value)}
-                  placeholder="Your name (optional)"
-                  className="w-full sm:max-w-xs rounded-lg border border-[#CBD5E1]/40 bg-[#F7F9FC]/30 px-3 py-2 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                />
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={guestDisplayName}
+                    onChange={(e)=>setGuestDisplayName(e.target.value)}
+                    placeholder="Your display name (optional, shows on your posts)"
+                    className="w-full sm:max-w-xs rounded-lg border border-[#CBD5E1]/40 bg-[#F7F9FC]/30 px-3 py-2 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  />
+                  <small className="text-xs text-[#64748B]">
+                    Leaving blank will show "Guest Member" on your posts
+                  </small>
+                </div>
               )}
               <textarea
                 rows={3}
@@ -516,7 +517,12 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                 {posts.map((post) => {
                   const isOwner = Boolean(connected && user?.linkedinSub === post.authorSub);
                   const authorLinkedin = sanitizeLinkedInProfileUrl(post.authorLinkedinUrl);
-                  const avatar = sanitizeLocalOrHttpUrl(post.authorAvatar);
+                  // Display guest avatar or initials if no avatar
+                  const avatar = post.authorAvatar ? sanitizeLocalOrHttpUrl(post.authorAvatar) : `
+                    <div className="w-11 h-11 rounded-full bg-[#0F766E] text-white text-sm font-semibold flex items-center justify-center shrink-0">
+                      ${post.authorName.slice(0, 2).toUpperCase()}
+                    </div>
+                  `.replace(/[<>&]/g, '') || sanitizeLocalOrHttpUrl(post.authorAvatar);
                   const postImage = resolveMediaUrl(post.imageUrl) || sanitizeLocalOrHttpUrl(post.imageUrl);
                   const commentsOpen = Boolean(openComments[post.id]);
 
@@ -792,7 +798,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                               placeholder={
                                 connected
                                   ? t.community.commentPhSignedIn
-                                  : t.community.commentPhSignedOut
+                                  : t.community.commentPhGuest
                               }
                               className="flex-1 rounded-lg border border-[#CBD5E1]/40 bg-[#F7F9FC]/40 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
                             />
