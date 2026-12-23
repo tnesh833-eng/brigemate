@@ -351,11 +351,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       <div className="bg-[#F7F9FC] min-h-screen flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-[#CBD5E1]/30 rounded-2xl p-8 text-center space-y-4">
           <h1 className="font-display text-2xl font-semibold text-[#0F172A]">
-            Administrator Access Required
+            Access Denied
           </h1>
           <p className="text-sm text-[#334155]/75">
-            Signed in as <strong>{user.email}</strong>. This account does not have administrator privileges to modify IDEA BRIDGE content.
+            Access Denied – You are not authorized to access this Admin Panel.
           </p>
+          <p className="text-xs text-[#64748B]">Signed in as <strong>{user.email}</strong>.</p>
           <div className="flex justify-center gap-3 pt-2">
             <button
               type="button"

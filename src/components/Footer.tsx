@@ -156,14 +156,22 @@ export const Footer: React.FC<FooterProps> = ({ site, founder, onNavigate }) => 
           </div>
         </div>
 
-        <div className="pt-8 space-y-4 text-xs text-[#94A3B8]">
+                <div className="pt-8 space-y-4 text-xs text-[#94A3B8]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-[#CBD5E1]">
               © {new Date().getFullYear()} {site.brandName}. {f.foundedBy}{' '}
-              {founder?.fullName || 'Tharunesh Sakthikumar'}.
+              {founder?.fullName || 'Tharunesh Sathikumar'}.
             </p>
             <div className="flex items-center gap-4">
               <span className="font-mono text-[#64748B]">{site.domainName}</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('/admin')}
+                className="text-[11px] text-[#64748B] hover:text-[#2DD4BF] transition-colors underline-offset-2 hover:underline"
+                aria-label="Admin"
+              >
+                Admin
+              </button>
             </div>
           </div>
         </div>
