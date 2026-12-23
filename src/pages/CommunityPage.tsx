@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+﻿import React, { useCallback, useEffect, useState } from 'react';
 import {
   Edit3,
   Heart,
@@ -46,12 +46,17 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editCategory, setEditCategory] = useState<string>(COMMUNITY_CATEGORIES[0]);
+  const [editImageUrl, setEditImageUrl] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [commentInputs, setCommentInputs] = useState<Record<number, string>>({});
   const [openComments, setOpenComments] = useState<Record<number, boolean>>({});
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [feedNotice, setFeedNotice] = useState('');
+  const [guestId] = useState<string>(() => { try { const k='ideabridge_guest_id'; const e=window.localStorage.getItem(k); if(e) return e; const c=`guest_${Date.now()}_${Math.random().toString(36).slice(2,8)}`; window.localStorage.setItem(k,c); return c; } catch { return `guest_${Date.now()}`; } });
+  const [guestName, setGuestName] = useState<string>(() => { try { return window.localStorage.getItem('ideabridge_guest_name')||''; } catch { return ''; } });
+  const [savedPostIds, setSavedPostIds] = useState<number[]>(() => { try { const v=JSON.parse(window.localStorage.getItem('ideabridge_saved_posts')||'[]'); return Array.isArray(v)?v:[]; } catch { return []; } });
+  const [menuPostId, setMenuPostId] = useState<number | null>(null);
 
   const loadPosts = useCallback(async () => {
     setLoading(true);
@@ -105,20 +110,27 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
   const handlePublishPost = async (e: React.FormEvent) => {
     e.preventDefault();
     setComposerError('');
+    if (uploadingImage) {
+      setComposerError('Please wait for the image upload to finish before publishing.');
+      return;
+    }
     if (composerContent.trim().length < 3) {
       setComposerError('Please write at least a short update before posting.');
       return;
     }
+    const displayName = (user?.fullName || guestName || '').trim() || 'Guest Member';
+    try { window.localStorage.setItem('ideabridge_guest_name', guestName.trim()); } catch {}
     setPublishing(true);
     try {
       const res = await fetch('/api/community/posts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-guest-id': guestId },
         credentials: 'include',
         body: JSON.stringify({
           category: composerCategory,
           content: composerContent.trim(),
           imageUrl: composerImageUrl.trim(),
+          authorName: displayName,
           authorLinkedinUrl: user?.linkedinProfileUrl || '',
         }),
       });
@@ -139,14 +151,11 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
 
   const handleToggleLike = async (postId: number) => {
     setFeedNotice('');
-    if (!connected) {
-      setFeedNotice('Sign in with LinkedIn to like posts and join discussions.');
-      return;
-    }
     try {
       const res = await fetch(`/api/community/posts/${postId}/like`, {
         method: 'POST',
         credentials: 'include',
+        headers: { 'x-guest-id': guestId },
       });
       const data = await res.json();
       if (!res.ok) {
@@ -256,6 +265,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
     }
   };
 
+  const handleSavePost = (postId: number) => { setSavedPostIds((prev)=>{ const next=prev.includes(postId)?prev.filter((id)=>id!==postId):[...prev,postId]; try{window.localStorage.setItem('ideabridge_saved_posts',JSON.stringify(next));}catch{} return next; }); setMenuPostId(null); };
   const handleShare = async (postId: number) => {
     const shareUrl = `${window.location.origin}/community#post-${postId}`;
     try {
@@ -397,6 +407,15 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                 </div>
               </div>
 
+              {!connected && (
+                <input
+                  type="text"
+                  value={guestName}
+                  onChange={(e)=>setGuestName(e.target.value)}
+                  placeholder="Your name (optional)"
+                  className="w-full sm:max-w-xs rounded-lg border border-[#CBD5E1]/40 bg-[#F7F9FC]/30 px-3 py-2 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              )}
               <textarea
                 rows={3}
                 value={composerContent}
@@ -404,7 +423,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                 placeholder={
                   connected
                     ? t.community.composerPlaceholderSignedIn
-                    : t.community.composerPlaceholderSignedOut
+                    : 'Share a project update, achievement, or technical post...'
                 }
                 className="w-full rounded-xl border border-[#CBD5E1]/40 bg-[#F7F9FC]/30 p-3.5 text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
               />
@@ -418,7 +437,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                       type="file"
                       accept="image/*"
                       className="sr-only"
-                      disabled={uploadingImage || !connected}
+                      disabled={uploadingImage}
                       onChange={(e) => handleImageUpload(e.target.files?.[0])}
                     />
                   </label>
@@ -435,25 +454,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
-                {connected ? (
-                  <button
-                    type="submit"
-                    disabled={publishing || uploadingImage || composerContent.trim().length < 3}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    {publishing ? t.community.publishingBtn : t.community.publishBtn}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={startLinkedInAuth}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#0A66C2] text-white text-xs font-semibold hover:bg-[#004182]"
-                  >
-                    <Linkedin className="w-3.5 h-3.5" aria-hidden="true" />
-                    {t.community.signInToPost}
-                  </button>
-                )}
+                <button
+                  type="submit"
+                  disabled={publishing || uploadingImage || composerContent.trim().length < 3}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  {publishing ? t.community.publishingBtn : t.community.publishBtn}
+                </button>
               </div>
 
               {composerImageUrl && (resolveMediaUrl(composerImageUrl) || sanitizeLocalOrHttpUrl(composerImageUrl)) && (
@@ -555,7 +563,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                               {post.authorHeadline || 'IDEA BRIDGE Community Member'}
                             </p>
                             <p className="text-[11px] text-[#334155]/55 mt-0.5 tabular-nums">
-                              {post.category} ·{' '}
+                              {post.category} Â·{' '}
                               {new Date(post.createdAt).toLocaleDateString(undefined, {
                                 month: 'short',
                                 day: 'numeric',
@@ -573,6 +581,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                                 setEditingPostId(post.id);
                                 setEditContent(post.content);
                                 setEditCategory(post.category);
+                                setEditImageUrl(post.imageUrl || '');
                               }}
                               className="p-1.5 rounded-lg text-[#334155]/65 hover:text-[#0F172A] hover:bg-[#EEF3F8]"
                               aria-label="Edit post"
@@ -611,6 +620,11 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
                             onChange={(e) => setEditContent(e.target.value)}
                             className="w-full rounded-lg border border-[#CBD5E1]/40 bg-white p-3 text-sm"
                           />
+                          <div className="space-y-2">
+                            <label className="text-xs font-medium text-[#334155]">Replace image (optional)</label>
+                            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={async (e)=>{ const f=e.target.files?.[0]; if(!f) return; try{ setSavingEdit(true); const fd=new FormData(); fd.append('file',f); const r=await fetch('/api/uploads?kind=image',{method:'POST',body:fd}); const txt=await r.text(); let u=''; try{ const p=JSON.parse(txt); u=p.url||p.path||''; }catch{ u=txt; } if(!r.ok || !u) throw new Error('upload failed'); setEditImageUrl(u); } catch { setFeedNotice('Image upload failed. Please retry.'); } finally { setSavingEdit(false); e.target.value=''; } }} className="block text-xs" />
+                            {editImageUrl ? <img src={resolveMediaUrl(editImageUrl)||editImageUrl} alt="Edit preview" className="max-h-40 rounded border object-contain bg-[#F8FAFC]" /> : <p className="text-xs text-[#64748B]">No image attached.</p>}
+                          </div>
                           <div className="flex justify-end gap-2">
                             <button
                               type="button"
@@ -818,3 +832,4 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onNavigate }) => {
     </div>
   );
 };
+
