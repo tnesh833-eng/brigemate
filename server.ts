@@ -2844,16 +2844,29 @@ app.get('/api/student-opportunities', requireAuth, async (req: AuthRequest, res:
 
 app.get('/api/student-projects', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
+    await ensureShowcaseSchema().catch(() => {});
     const user = await getLinkedInUserFromRequest(req);
     if (!user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const projects = await db
+    const uid = String((user as any).linkedinSub || (user as any).sub || (user as any).uid || (user as any).id || '').trim();
+    const email = normalizeEmailForDuplicateCheck(String((user as any).email || ''));
+    const rows = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.authorSub, (user as any).linkedinSub))
       .orderBy(desc(showcaseProjects.createdAt));
+    const projects = (rows as any[]).filter((p) => {
+      const author = String(p.authorSub || p.creatorUserId || '').trim();
+      const ownerEmail = normalizeEmailForDuplicateCheck(String(p.contactEmail || ''));
+      return (uid && author === uid) || (!!email && ownerEmail === email);
+    }).map((p) => ({
+      ...p,
+      approvalStatus: normalizeShowcaseApprovalStatus(p.approvalStatus, p.moderationStatus),
+      projectImageUrl: p.projectImageUrl || (Array.isArray(p.screenshots) ? p.screenshots[0] : '') || '',
+      creatorProfileImageUrl: p.creatorProfileImageUrl || '',
+      rejectionReason: p.rejectionReason || '',
+    }));
     res.json({ projects });
   } catch (error) {
     console.error('Student projects fetch error:', error);
@@ -2867,10 +2880,16 @@ app.get('/api/student-projects', requireAuth, async (req: AuthRequest, res: Resp
 app.get('/api/showcase', async (req: Request, res: Response) => {
   try {
     await ensureBaselineSeed();
+    await ensureShowcaseSchema().catch(() => {});
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const conditions = [inArray(showcaseProjects.moderationStatus, ['Approved', 'Published'])];
+    const conditions: any[] = [
+      or(
+        inArray(showcaseProjects.approvalStatus, ['APPROVED', 'PUBLISHED']),
+        inArray(showcaseProjects.moderationStatus, ['Approved', 'Published']),
+      ) as any,
+    ];
     if (category && category !== 'all') {
       conditions.push(eq(showcaseProjects.category, category));
     }
@@ -2898,32 +2917,40 @@ app.get('/api/showcase', async (req: Request, res: Response) => {
       return s;
     };
     // Never expose creator contactNumber publicly; hide contactEmail unless opted in and not anonymous.
-    const safeItems = rows.map((r) => ({
-      id: r.id,
-      submissionCode: r.submissionCode || `SHW-${r.id}`,
-      slug: r.slug,
-      title: r.title,
-      category: r.category,
-      technologiesUsed: r.technologiesUsed,
-      displayName: r.isAnonymous ? 'Anonymous Builder' : r.displayName,
-      isAnonymous: r.isAnonymous,
-      institutionName: r.institutionName,
-      collegeName: r.collegeName || '',
-      contactEmail: !r.isAnonymous && r.showContactEmailPublicly ? r.contactEmail : '',
-      showContactEmailPublicly: r.showContactEmailPublicly,
-      linkedinUrl: r.isAnonymous ? '' : r.linkedinUrl,
-      githubUrl: r.githubUrl,
-      demoUrl: r.demoUrl,
-      summary: cleanShowcaseText(r.summary),
-      documentation: cleanShowcaseText(r.documentation),
-      documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
-      screenshots: Array.isArray(r.screenshots) ? r.screenshots : [],
-      projectImageUrl: r.projectImageUrl || (Array.isArray(r.screenshots) && r.screenshots[0]) || '',
-      approvalStatus: r.approvalStatus,
-      visibility: r.visibility,
-      moderationStatus: r.moderationStatus,
-      createdAt: r.createdAt,
-    }));
+    const safeItems = rows.map((r: any) => {
+      const screenshots = Array.isArray(r.screenshots) ? r.screenshots : [];
+      const projectImageUrl = String(r.projectImageUrl || screenshots[0] || '').trim();
+      const approvalStatus = normalizeShowcaseApprovalStatus(r.approvalStatus, r.moderationStatus);
+      return {
+        id: r.id,
+        submissionCode: r.submissionCode || `SHW-${r.id}`,
+        slug: r.slug,
+        title: r.title,
+        category: r.category,
+        technologiesUsed: r.technologiesUsed,
+        displayName: r.isAnonymous ? 'Anonymous Builder' : r.displayName,
+        isAnonymous: r.isAnonymous,
+        institutionName: r.institutionName,
+        collegeName: r.collegeName || '',
+        contactEmail: !r.isAnonymous && r.showContactEmailPublicly ? r.contactEmail : '',
+        contactNumber: '', // never expose publicly
+        showContactEmailPublicly: r.showContactEmailPublicly,
+        linkedinUrl: r.isAnonymous ? '' : (r.linkedinUrl || ''),
+        githubUrl: r.githubUrl || '',
+        demoUrl: r.demoUrl || '',
+        summary: cleanShowcaseText(r.summary),
+        documentation: cleanShowcaseText(r.documentation),
+        documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
+        screenshots,
+        projectImageUrl,
+        creatorProfileImageUrl: r.isAnonymous ? '' : (r.creatorProfileImageUrl || ''),
+        visibility: r.visibility || 'public',
+        moderationStatus: r.moderationStatus,
+        approvalStatus,
+        publishedAt: r.publishedAt || r.updatedAt || r.createdAt,
+        createdAt: r.createdAt,
+      };
+    });
 
     res.json({ items: safeItems });
   } catch (error) {
@@ -2944,6 +2971,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
   }
 
   try {
+    await ensureShowcaseSchema();
     const viewer = await getLinkedInUserFromRequest(req);
 
     const b = req.body ?? {};
@@ -2959,17 +2987,22 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
     const technologiesUsed = String(b.technologiesUsed ?? '').trim();
     const isDraft = Boolean(b.isDraft);
     const isAnonymous = false;
-    const displayName = String(b.displayName ?? '').trim() || viewer?.fullName || '';
+    const displayName = String(b.displayName ?? '').trim() || (viewer as any)?.fullName || '';
     const institutionName = String(b.institutionName ?? '').trim();
     const collegeName = String(b.collegeName ?? '').trim();
-    const contactEmail = String(b.contactEmail ?? viewer?.email ?? '').trim();
+    const contactEmail = String(b.contactEmail ?? (viewer as any)?.email ?? '').trim();
     const contactNumber = String(b.contactNumber ?? '').trim();
     const showContactEmailPublicly = false;
-    const linkedinUrl = sanitizeLinkedInProfileUrl(b.linkedinUrl || viewer?.linkedinProfileUrl || '') || sanitizeHttpUrl(b.linkedinUrl);
+    const linkedinUrl = sanitizeLinkedInProfileUrl(b.linkedinUrl || (viewer as any)?.linkedinProfileUrl || '') || sanitizeHttpUrl(b.linkedinUrl);
     const githubUrl = sanitizeHttpUrl(b.githubUrl);
     const demoUrl = sanitizeHttpUrl(b.demoUrl);
     const summary = String(b.summary ?? '').trim();
     const documentation = String(b.documentation ?? '').trim();
+    let projectImageUrl = sanitizeImageInput(b.projectImageUrl ?? b.thumbnailUrl ?? '');
+    const creatorProfileImageUrl = sanitizeImageInput(b.creatorProfileImageUrl ?? b.profileImageUrl ?? b.avatarUrl ?? (viewer as any)?.avatarUrl ?? '');
+    const visibility = ['public', 'featured', 'private'].includes(String(b.visibility ?? b.projectVisibility ?? 'public').trim().toLowerCase())
+      ? String(b.visibility ?? b.projectVisibility ?? 'public').trim().toLowerCase()
+      : 'public';
     const looksLikeTermsText = (v: string) => /Terms\s*&\s*Conditions\s*Acceptance/i.test(v) && /Risk\s*&\s*Responsibility\s*Declaration/i.test(v);
     if (looksLikeTermsText(summary) || looksLikeTermsText(documentation)) {
       res.status(400).json({ error: 'Please enter your actual project description/details. Do not paste Terms & Conditions text into project fields.' });
@@ -2977,30 +3010,30 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
     }
     const rawScreenshots = Array.isArray(b.screenshots) ? b.screenshots.slice(0, 4) : [];
     const screenshots = rawScreenshots.map((s: unknown) => sanitizeImageInput(s)).filter(Boolean);
+    if (!projectImageUrl && screenshots.length > 0) {
+      projectImageUrl = screenshots[0];
+    }
     const documentationFiles = Array.isArray(b.documentationFiles)
       ? b.documentationFiles
           .slice(0, 4)
           .map((f: Record<string, unknown>) => ({
-            name: String(f?.name ?? 'Documentation').slice(0, 140),
-            url: sanitizeLocalOrHttpUrl(String(f?.url ?? '')),
+            name: String((f as any)?.name ?? 'Documentation').slice(0, 140),
+            url: sanitizeLocalOrHttpUrl(String((f as any)?.url ?? '')),
           }))
           .filter((f: { name: string; url: string }) => Boolean(f.url))
       : [];
 
     if (!title || !category || !isValidEmail(contactEmail) || summary.length < 10) {
-      res.status(400).json({
-        error: 'Project name, category, a valid contact email, and short description (min 10 chars) are required.',
-      });
+      res.status(400).json({ error: 'Project name, category, a valid contact email, and short description (min 10 chars) are required.' });
       return;
     }
+    // Optional fields are handled safely (no hard failure for missing image/demo/linkedin).
     if (contactNumber && !isValidPhone(contactNumber)) {
       res.status(400).json({ error: 'Please enter a valid contact number.' });
       return;
     }
     if (!displayName) {
-      res.status(400).json({
-        error: 'Please enter the developer full name.',
-      });
+      res.status(400).json({ error: 'Please enter the developer full name.' });
       return;
     }
 
@@ -3008,20 +3041,16 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       .select({ id: showcaseProjects.id, title: showcaseProjects.title, contactEmail: showcaseProjects.contactEmail, submissionCode: showcaseProjects.submissionCode })
       .from(showcaseProjects)
       .where(eq(showcaseProjects.title, title.slice(0, 160)));
-    if (
-      existingSame.some(
-        (row) => normalizeEmailForDuplicateCheck(row.contactEmail) === normalizeEmailForDuplicateCheck(contactEmail),
-      )
-    ) {
-      res.status(409).json({
-        error: `A showcase project named "${title}" has already been submitted with this email.`,
-      });
+    if (existingSame.some((row) => normalizeEmailForDuplicateCheck(row.contactEmail) === normalizeEmailForDuplicateCheck(contactEmail))) {
+      res.status(409).json({ error: `A showcase project named "${title}" has already been submitted with this email.` });
       return;
     }
 
     const submissionCode = `SHW-${buildReferenceDatePrefix()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const creatorUserId = String((viewer as any)?.linkedinSub || (viewer as any)?.sub || (viewer as any)?.uid || (viewer as any)?.id || '').trim();
+    const finalScreenshots = screenshots.length > 0 ? screenshots : (projectImageUrl ? [projectImageUrl] : []);
 
-    const inserted = await db
+    const runInsert = () => db
       .insert(showcaseProjects)
       .values({
         submissionCode,
@@ -3036,69 +3065,94 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
         contactEmail: contactEmail.slice(0, 160),
         contactNumber: contactNumber.slice(0, 40),
         showContactEmailPublicly,
-        authorSub: viewer?.linkedinSub || '',
-        creatorUserId: viewer?.linkedinSub || '',
-        creatorProfileImageUrl: viewer?.avatarUrl || '',
-        projectImageUrl: screenshots[0] || '',
+        authorSub: creatorUserId,
+        creatorUserId,
         linkedinUrl,
         githubUrl,
         demoUrl,
         summary: summary.slice(0, 2000),
         documentation: documentation.slice(0, 8000),
         documentationFiles,
-        screenshots,
+        screenshots: finalScreenshots,
+        projectImageUrl,
+        creatorProfileImageUrl,
         termsAccepted,
         riskAccepted,
         termsVersion: '1.0',
-        // Public submissions require admin approval before appearing in the showcase.
         moderationStatus: isDraft ? 'Draft' : 'Pending Review',
         approvalStatus: isDraft ? 'DRAFT' : 'PENDING',
-        visibility: 'public',
+        rejectionReason: '',
         sheetsSyncStatus: 'Pending',
-      })
+        visibility,
+        publishedAt: null,
+      } as any)
       .returning();
 
-    await db.insert(adminNotifications).values({
-      type: 'showcase',
-      referenceId: inserted[0].id,
-      referenceCode: submissionCode,
-      personName: inserted[0].displayName,
-      summary: `${inserted[0].title} (${inserted[0].category})`,
-      isRead: false,
-    });
+    let inserted: any[];
+    try {
+      inserted = await runInsert();
+    } catch (insertErr) {
+      const msg = insertErr instanceof Error ? insertErr.message : String(insertErr || '');
+      if (/column|relation|schema|does not exist/i.test(msg)) {
+        showcaseSchemaEnsured = false;
+        await ensureShowcaseSchema();
+        inserted = await runInsert();
+      } else {
+        throw insertErr;
+      }
+    }
 
-    const settings = await getSettingsMap();
-    const adminEmail =
-      String(settings.site.adminNotificationEmail || '').trim() ||
-      process.env['ADMIN_EMAIL'] ||
-      'db7059858@gmail.com';
-    await dispatchNotificationEmail(
-      sendAdminShowcaseEmail(adminEmail, {
-        submissionCode,
-        title: inserted[0].title,
-        category: inserted[0].category,
-        developerName: inserted[0].displayName,
-        institutionName: inserted[0].institutionName,
-        collegeName: inserted[0].collegeName,
-        contactEmail: inserted[0].contactEmail,
-      }),
-      'Showcase admin email failed',
-    );
+    // Non-fatal side effects (project is already saved).
+    try {
+      await db.insert(adminNotifications).values({
+        type: 'showcase',
+        referenceId: inserted[0].id,
+        referenceCode: submissionCode,
+        personName: inserted[0].displayName,
+        summary: `${inserted[0].title} (${inserted[0].category})`,
+        isRead: false,
+      } as any);
+    } catch (notifyErr) {
+      console.error('Showcase admin notification insert failed (non-fatal):', notifyErr);
+    }
 
-    notifyFounderSafe({ eventType:'showcase_submission', title:'New showcase project submission', summary: inserted[0].title + ' by ' + inserted[0].displayName, actorName: inserted[0].displayName, actorEmail: inserted[0].contactEmail, details:['Code: '+submissionCode,'Category: '+inserted[0].category,'Status: '+inserted[0].moderationStatus,'Institution: '+(inserted[0].institutionName||'')], dashboardPath:'/admin', dedupeKey:'showcase:'+submissionCode });
+    try {
+      const settings = await getSettingsMap();
+      const adminEmail = String((settings as any).site?.adminNotificationEmail || '').trim() || process.env['ADMIN_EMAIL'] || 'db7059858@gmail.com';
+      await dispatchNotificationEmail(
+        sendAdminShowcaseEmail(adminEmail, {
+          submissionCode,
+          title: inserted[0].title,
+          category: inserted[0].category,
+          developerName: inserted[0].displayName,
+          institutionName: inserted[0].institutionName,
+          collegeName: inserted[0].collegeName,
+          contactEmail: inserted[0].contactEmail,
+        }),
+        'Showcase admin email failed',
+      );
+    } catch (sideErr) {
+      console.error('Showcase submission side-effect failed (non-fatal):', sideErr);
+    }
+
+    notifyFounderSafe({ eventType:'showcase_submission', title:'New showcase project submission', summary: inserted[0].title + ' by ' + inserted[0].displayName, actorName: inserted[0].displayName, actorEmail: inserted[0].contactEmail, details:['Code: '+submissionCode,'Category: '+inserted[0].category,'Status: '+(inserted[0].approvalStatus || inserted[0].moderationStatus),'Institution: '+(inserted[0].institutionName||'')], dashboardPath:'/admin', dedupeKey:'showcase:'+submissionCode });
     res.status(201).json({
+      ok: true,
+      saved: true,
       id: inserted[0].id,
       submissionCode,
       createdAt: inserted[0].createdAt,
       moderationStatus: inserted[0].moderationStatus,
+      approvalStatus: inserted[0].approvalStatus || 'PENDING',
       message: isDraft
         ? `Project saved as draft (${submissionCode}).`
         : `Project submitted (${submissionCode}) and sent for admin approval. It will appear on the Project Showcase after approval.`,
     });
   } catch (error) {
     console.error('Showcase submission failed:', error);
-    // If we already sent a specific error response, don't override it
-    res.status(500).json({ error: 'Unable to submit project. Please contact support if the issue persists.' });
+    const message = getSafeShowcaseErrorMessage(error);
+    const debug = process.env.NODE_ENV !== 'production' ? (error instanceof Error ? error.message : String(error)) : undefined;
+    res.status(500).json({ error: message, ...(debug ? { debug } : {}) });
   }
 });
 
@@ -5784,8 +5838,16 @@ app.delete('/api/admin/community/:id', requireAdmin, async (req: AuthRequest, re
 // Admin Project Showcase & Inquiries Moderation
 app.get('/api/admin/showcase', requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
+    await ensureShowcaseSchema().catch(() => {});
     const rows = await db.select().from(showcaseProjects).orderBy(desc(showcaseProjects.createdAt));
-    res.json({ items: rows });
+    const items = (rows as any[]).map((r) => ({
+      ...r,
+      approvalStatus: normalizeShowcaseApprovalStatus(r.approvalStatus, r.moderationStatus),
+      projectImageUrl: r.projectImageUrl || (Array.isArray(r.screenshots) ? r.screenshots[0] : '') || '',
+      creatorProfileImageUrl: r.creatorProfileImageUrl || '',
+      rejectionReason: r.rejectionReason || '',
+    }));
+    res.json({ items });
   } catch {
     res.status(500).json({ error: 'Unable to load showcase submissions.' });
   }
@@ -5799,22 +5861,35 @@ app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: R
       adminNotes: String(b.adminNotes ?? ''),
       updatedAt: new Date(),
     };
-    if (b.moderationStatus !== undefined) {
-      const nextModeration = String(b.moderationStatus);
-      patch.moderationStatus = nextModeration;
+    if (b.moderationStatus !== undefined || b.approvalStatus !== undefined) {
+      const nextModeration = String(b.moderationStatus ?? '').trim();
+      const nextApproval = String(b.approvalStatus ?? '').trim().toUpperCase();
       const lower = nextModeration.toLowerCase();
-      if (lower === 'approved' || lower === 'published') {
-        patch.approvalStatus = 'APPROVED';
-        patch.publishedAt = new Date();
-        patch.rejectionReason = '';
-      } else if (lower === 'rejected') {
+      if (nextApproval === 'REJECTED' || lower === 'rejected') {
         patch.approvalStatus = 'REJECTED';
-        if (b.rejectionReason !== undefined) {
-          patch.rejectionReason = String(b.rejectionReason).trim().slice(0, 500);
-        }
-      } else {
-        patch.approvalStatus = lower === 'draft' ? 'DRAFT' : 'PENDING';
+        patch.moderationStatus = 'Rejected';
+        patch.rejectionReason = String(b.rejectionReason ?? b.adminNotes ?? '').trim().slice(0, 1000);
+        patch.publishedAt = null;
+      } else if (nextApproval === 'APPROVED' || nextApproval === 'PUBLISHED' || lower === 'approved' || lower === 'published') {
+        patch.approvalStatus = 'PUBLISHED';
+        patch.moderationStatus = 'Approved';
+        patch.rejectionReason = '';
+        patch.publishedAt = new Date();
+        patch.visibility = String((b as any).visibility ?? 'public');
+      } else if (nextApproval === 'PENDING' || lower === 'pending review' || lower === 'pending') {
+        patch.approvalStatus = 'PENDING';
+        patch.moderationStatus = 'Pending Review';
+        patch.publishedAt = null;
+      } else if (lower === 'draft') {
+        patch.approvalStatus = 'PENDING';
+        patch.moderationStatus = 'Draft';
+        patch.publishedAt = null;
+      } else if (nextModeration) {
+        patch.moderationStatus = nextModeration;
       }
+    }
+    if (b.rejectionReason !== undefined && patch.approvalStatus === undefined) {
+      patch.rejectionReason = String(b.rejectionReason).trim().slice(0, 1000);
     }
     if (b.title !== undefined) patch.title = String(b.title).trim().slice(0, 160);
     if (b.category !== undefined) patch.category = String(b.category).trim().slice(0, 100);
@@ -5827,6 +5902,13 @@ app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: R
     if (b.demoUrl !== undefined) patch.demoUrl = sanitizeHttpUrl(b.demoUrl);
     if (b.linkedinUrl !== undefined) {
       patch.linkedinUrl = sanitizeLinkedInProfileUrl(b.linkedinUrl) || sanitizeHttpUrl(b.linkedinUrl);
+    }
+    if (b.projectImageUrl !== undefined) {
+      patch.projectImageUrl = sanitizeImageInput(b.projectImageUrl);
+    }
+    if (b.visibility !== undefined) {
+      const v = String(b.visibility).trim().toLowerCase();
+      patch.visibility = ['public','featured','private'].includes(v) ? v : 'public';
     }
 
     const updated = await db

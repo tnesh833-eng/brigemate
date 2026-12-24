@@ -392,6 +392,7 @@ export const showcaseProjects = pgTable('showcase_projects', {
   contactNumber: text('contact_number').notNull().default(''),
   showContactEmailPublicly: boolean('show_contact_email_publicly').notNull().default(false),
   authorSub: text('author_sub').notNull().default(''),
+  creatorUserId: text('creator_user_id').notNull().default(''),
   linkedinUrl: text('linkedin_url').notNull().default(''),
   githubUrl: text('github_url').notNull().default(''),
   demoUrl: text('demo_url').notNull().default(''),
@@ -402,13 +403,18 @@ export const showcaseProjects = pgTable('showcase_projects', {
     .notNull()
     .default([]),
   screenshots: jsonb('screenshots').$type<string[]>().notNull().default([]),
+  projectImageUrl: text('project_image_url').notNull().default(''),
+  creatorProfileImageUrl: text('creator_profile_image_url').notNull().default(''),
   termsAccepted: boolean('terms_accepted').notNull().default(false),
   riskAccepted: boolean('risk_accepted').notNull().default(false),
   termsVersion: text('terms_version').notNull().default('1.0'),
   moderationStatus: text('moderation_status').notNull().default('Pending Review'),
+  approvalStatus: text('approval_status').notNull().default('PENDING'), // PENDING | APPROVED | PUBLISHED | REJECTED
+  rejectionReason: text('rejection_reason').notNull().default(''),
   sheetsSyncStatus: text('sheets_sync_status').notNull().default('Pending'),
   adminNotes: text('admin_notes').notNull().default(''),
   visibility: text('visibility').notNull().default('public'), // 'public' | 'featured' | 'private'
+  publishedAt: timestamp('published_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

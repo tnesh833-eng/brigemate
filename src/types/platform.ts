@@ -367,6 +367,7 @@ export interface ShowcaseProject {
   contactNumber?: string;
   showContactEmailPublicly?: boolean;
   authorSub?: string;
+  creatorUserId?: string;
   linkedinUrl: string;
   githubUrl: string;
   demoUrl: string;
@@ -374,10 +375,17 @@ export interface ShowcaseProject {
   documentation: string;
   documentationFiles?: Array<{ name: string; url: string }>;
   screenshots: string[];
-  moderationStatus: 'Pending Review' | 'Approved' | 'Rejected' | string;
+  projectImageUrl?: string;
+  creatorProfileImageUrl?: string;
+  visibility?: 'public' | 'featured' | 'private' | string;
+  moderationStatus: 'Pending Review' | 'Approved' | 'Rejected' | 'Published' | 'Draft' | string;
+  approvalStatus?: 'PENDING' | 'APPROVED' | 'PUBLISHED' | 'REJECTED' | string;
+  rejectionReason?: string;
+  publishedAt?: string | null;
   sheetsSyncStatus?: string;
   adminNotes?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ShowcaseInquiry {
