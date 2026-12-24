@@ -149,16 +149,18 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     setUploadingShot(true);
     setSubmitMessage(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Unable to read image file.'));
-        reader.readAsDataURL(file);
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/uploads?kind=image', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
       });
-      if (!dataUrl.startsWith('data:image/')) {
-        throw new Error('Invalid image file.');
+      const data = await res.json();
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.error || 'Unable to upload screenshot.');
       }
-      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, dataUrl] }));
+      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, String(data.url)] }));
     } catch (err) {
       setSubmitMessage({
         ok: false,

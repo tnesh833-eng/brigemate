@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import crypto from 'crypto';
@@ -206,6 +206,94 @@ async function ensurePaymentTransactionsTable() {
     );
   `);
   paymentTableEnsured = true;
+}
+
+let showcaseSchemaEnsured = false;
+async function ensureShowcaseSchema() {
+  if (showcaseSchemaEnsured) return;
+  if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) { showcaseSchemaEnsured = true; return; }
+  const pool = createPool();
+  // Idempotent drift repair for live DBs that were created before newer showcase fields existed.
+  await pool.query(`
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS submission_code TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS slug TEXT;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS technologies_used TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS institution_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS college_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS contact_number TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS show_contact_email_publicly BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS author_sub TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS creator_user_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS linkedin_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS github_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS demo_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS documentation TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS documentation_files JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS screenshots JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS project_image_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS creator_profile_image_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS terms_accepted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS risk_accepted BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS terms_version TEXT NOT NULL DEFAULT '1.0';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'Pending Review';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'PENDING';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS rejection_reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS sheets_sync_status TEXT NOT NULL DEFAULT 'Pending';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS admin_notes TEXT NOT NULL DEFAULT '';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+  `);
+  // Backfill new status fields from legacy moderation_status.
+  await pool.query(`
+    UPDATE showcase_projects
+    SET approval_status = CASE
+      WHEN LOWER(COALESCE(moderation_status,'')) IN ('approved','published') AND COALESCE(approval_status,'') IN ('','PENDING') THEN 'PUBLISHED'
+      WHEN LOWER(COALESCE(moderation_status,'')) = 'rejected' AND COALESCE(approval_status,'') IN ('','PENDING') THEN 'REJECTED'
+      WHEN COALESCE(approval_status,'') = '' THEN 'PENDING'
+      ELSE approval_status
+    END,
+    creator_user_id = CASE WHEN COALESCE(creator_user_id,'') = '' THEN COALESCE(author_sub,'') ELSE creator_user_id END,
+    published_at = CASE
+      WHEN published_at IS NULL AND LOWER(COALESCE(moderation_status,'')) IN ('approved','published') THEN COALESCE(updated_at, created_at, NOW())
+      ELSE published_at
+    END,
+    project_image_url = CASE
+      WHEN COALESCE(project_image_url,'') = '' AND jsonb_typeof(screenshots) = 'array' AND jsonb_array_length(screenshots) > 0 THEN COALESCE(screenshots->>0, '')
+      ELSE project_image_url
+    END
+  `).catch(() => {});
+  showcaseSchemaEnsured = true;
+}
+
+function normalizeShowcaseApprovalStatus(raw: unknown, moderationStatus?: unknown): 'PENDING' | 'APPROVED' | 'PUBLISHED' | 'REJECTED' {
+  const v = String(raw ?? '').trim().toUpperCase();
+  if (v === 'PENDING' || v === 'APPROVED' || v === 'PUBLISHED' || v === 'REJECTED') return v;
+  const m = String(moderationStatus ?? '').trim().toLowerCase();
+  if (m === 'approved' || m === 'published') return 'PUBLISHED';
+  if (m === 'rejected') return 'REJECTED';
+  if (m === 'draft') return 'PENDING';
+  return 'PENDING';
+}
+
+function showcasePublicWhereClause() {
+  // Public showcase shows only approved/published projects.
+  return or(
+    inArray(showcaseProjects.approvalStatus, ['APPROVED', 'PUBLISHED']),
+    inArray(showcaseProjects.moderationStatus, ['Approved', 'Published']),
+  );
+}
+
+function getSafeShowcaseErrorMessage(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const lower = msg.toLowerCase();
+  if (lower.includes('duplicate key') && lower.includes('slug')) return 'A similar project submission already exists. Please try again.';
+  if (lower.includes('duplicate key')) return 'This project submission already exists.';
+  if (lower.includes('relation') && lower.includes('does not exist')) return 'Project submission storage is not initialized. Please contact support.';
+  if (lower.includes('column') && lower.includes('does not exist')) return 'Project submission system is updating. Please retry in a moment.';
+  if (lower.includes('permission denied') || lower.includes('rls') || lower.includes('row-level security')) return 'Project submission could not be saved due to a server permission issue. Please contact support.';
+  if (lower.includes('fetch failed') || lower.includes('connection') || lower.includes('timeout')) return 'Unable to connect to the project database. Please try again.';
+  return 'Unable to submit project. Please try again.';
 }
 
 function notifyFounderSafe(payload: any) {
@@ -2830,6 +2918,9 @@ app.get('/api/showcase', async (req: Request, res: Response) => {
       documentation: cleanShowcaseText(r.documentation),
       documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
       screenshots: Array.isArray(r.screenshots) ? r.screenshots : [],
+      projectImageUrl: r.projectImageUrl || (Array.isArray(r.screenshots) && r.screenshots[0]) || '',
+      approvalStatus: r.approvalStatus,
+      visibility: r.visibility,
       moderationStatus: r.moderationStatus,
       createdAt: r.createdAt,
     }));
@@ -2946,6 +3037,9 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
         contactNumber: contactNumber.slice(0, 40),
         showContactEmailPublicly,
         authorSub: viewer?.linkedinSub || '',
+        creatorUserId: viewer?.linkedinSub || '',
+        creatorProfileImageUrl: viewer?.avatarUrl || '',
+        projectImageUrl: screenshots[0] || '',
         linkedinUrl,
         githubUrl,
         demoUrl,
@@ -2958,6 +3052,8 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
         termsVersion: '1.0',
         // Public submissions require admin approval before appearing in the showcase.
         moderationStatus: isDraft ? 'Draft' : 'Pending Review',
+        approvalStatus: isDraft ? 'DRAFT' : 'PENDING',
+        visibility: 'public',
         sheetsSyncStatus: 'Pending',
       })
       .returning();
@@ -5704,7 +5800,21 @@ app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: R
       updatedAt: new Date(),
     };
     if (b.moderationStatus !== undefined) {
-      patch.moderationStatus = String(b.moderationStatus);
+      const nextModeration = String(b.moderationStatus);
+      patch.moderationStatus = nextModeration;
+      const lower = nextModeration.toLowerCase();
+      if (lower === 'approved' || lower === 'published') {
+        patch.approvalStatus = 'APPROVED';
+        patch.publishedAt = new Date();
+        patch.rejectionReason = '';
+      } else if (lower === 'rejected') {
+        patch.approvalStatus = 'REJECTED';
+        if (b.rejectionReason !== undefined) {
+          patch.rejectionReason = String(b.rejectionReason).trim().slice(0, 500);
+        }
+      } else {
+        patch.approvalStatus = lower === 'draft' ? 'DRAFT' : 'PENDING';
+      }
     }
     if (b.title !== undefined) patch.title = String(b.title).trim().slice(0, 160);
     if (b.category !== undefined) patch.category = String(b.category).trim().slice(0, 100);
