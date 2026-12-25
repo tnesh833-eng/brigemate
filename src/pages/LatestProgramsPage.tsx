@@ -21,6 +21,8 @@ import {
 import { useLinkedInAuth } from '../lib/linkedinAuth';
 import { LinkedInConnectCard } from '../components/LinkedInConnectCard';
 import { useLanguage } from '../lib/i18n';
+import { auth, authFetch } from '../lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 
 interface LatestProgramsPageProps {
   announcements: Announcement[];
@@ -33,6 +35,16 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
 }) => {
   const { t } = useLanguage();
   const { user, connected } = useLinkedInAuth();
+  const [firebaseUser, setFirebaseUser] = useState<{ uid: string; email?: string | null } | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setFirebaseUser(u ? { uid: u.uid, email: u.email } : null);
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
 
   const [items, setItems] = useState<Announcement[]>(initialAnnouncements);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -69,7 +81,12 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
     }
   };
 
-  const canPublish = Boolean(connected && user?.isAuthorizedPublisher);
+  const canPublish = Boolean(
+    (connected && user?.isAuthorizedPublisher) ||
+    (connected && user?.role === 'admin') ||
+    (firebaseUser && !firebaseUser.uid.startsWith('anon')) ||
+    firebaseUser?.email
+  );
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,9 +94,7 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
     setPublishSuccess('');
 
     if (!canPublish) {
-      setPublishError(
-        'Only authorized LinkedIn-verified members or administrators can publish program announcements.',
-      );
+      setPublishError('Please sign in to publish. Admins and signed-in members can publish (LinkedIn login is optional).');
       return;
     }
     if (!title.trim() || !content.trim()) {
@@ -89,22 +104,25 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/announcements', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          title: title.trim(),
-          organizationName: organizationName.trim(),
-          category,
-          content: content.trim(),
-          eligibility: eligibility.trim(),
-          importantDates: importantDates.trim(),
-          linkUrl: linkUrl.trim(),
-          youtubeUrl: youtubeUrl.trim(),
-        }),
-      });
-      const data = await res.json();
+      const payload = {
+        title: title.trim(),
+        organizationName: organizationName.trim(),
+        category,
+        content: content.trim(),
+        eligibility: eligibility.trim(),
+        importantDates: importantDates.trim(),
+        linkUrl: linkUrl.trim(),
+        youtubeUrl: youtubeUrl.trim(),
+      };
+      const res = firebaseUser
+        ? await authFetch('/api/announcements', { method: 'POST', body: JSON.stringify(payload) })
+        : await fetch('/api/announcements', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(payload),
+          });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPublishError(data.error || 'Unable to publish announcement.');
         return;
@@ -220,9 +238,9 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
               fallbackNotice="LinkedIn publisher verification is enabled once LinkedIn OAuth credentials are added in Admin Settings."
             />
 
-            {connected && !user?.isAuthorizedPublisher && (
+            {!canPublish && authReady && (
               <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-950">
-                Your LinkedIn account is connected, but posting to Latest Opportunities is restricted to authorized publishers. Contact the administrator or share updates on the Community Feed.
+                Sign in (Google/member account) to publish. LinkedIn login is optional.
               </div>
             )}
 

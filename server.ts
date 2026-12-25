@@ -3338,13 +3338,15 @@ app.get('/api/announcements', async (_req: Request, res: Response) => {
 app.post('/api/announcements', async (req: Request, res: Response) => {
   const isAdmin = await isFirebaseAdminRequest(req);
   const user = await getLinkedInUserFromRequest(req);
+  const firebaseActor = (!isAdmin && !user) ? await getAuthenticatedActor(req) : null;
+  const canPublish = Boolean(isAdmin || user || firebaseActor);
 
-  if (!isAdmin && !user) {
+  if (!canPublish) {
     await writeAuditLog({ req, action: 'ANNOUNCEMENT_CREATE_DENIED', status: 'DENIED', reason: 'Unauthenticated' });
-    res.status(401).json({ error: 'Authentication required.' });
+    res.status(401).json({ error: 'Sign in required. Admins or signed-in members can publish announcements (LinkedIn login is optional).' });
     return;
   }
-  if (!isAdmin && !isAllowedRequestOrigin(req)) {
+  if (!isAllowedRequestOrigin(req)) {
     res.status(403).json({ error: 'Invalid request origin.' });
     return;
   }
@@ -3355,8 +3357,8 @@ app.post('/api/announcements', async (req: Request, res: Response) => {
     const content = String(b.content ?? '').trim();
     const category = String(b.category ?? '').trim() || 'Technology Announcements';
 
-    if (!title || !content || !category) {
-      res.status(400).json({ error: 'Title, category, and announcement summary are required.' });
+    if (!title || !content) {
+      res.status(400).json({ error: 'Program title and announcement description are required.' });
       return;
     }
 
@@ -3374,18 +3376,23 @@ app.post('/api/announcements', async (req: Request, res: Response) => {
         lastVerifiedDate: String(b.lastVerifiedDate ?? new Date().toISOString().split('T')[0]).trim(),
         publishedDate: new Date().toISOString().split('T')[0],
         expiresAt: String(b.expiresAt ?? '').trim(),
-        authorSub: user?.linkedinSub ?? 'admin',
-        authorName: user?.fullName ?? 'IDEA BRIDGE Admin',
-        authorEmail: user?.email ?? '',
+        authorSub: user?.linkedinSub ?? firebaseActor?.actorId ?? 'admin',
+        authorName: user?.fullName ?? firebaseActor?.fullName ?? firebaseActor?.email ?? 'IDEA BRIDGE Admin',
+        authorEmail: user?.email ?? firebaseActor?.email ?? '',
         authorLinkedinUrl: user?.linkedinProfileUrl ?? '',
         isPublished: true,
       })
       .returning();
 
+    if (!inserted[0]) {
+      res.status(500).json({ error: 'Announcement was not saved. Please try again.' });
+      return;
+    }
+    await writeAuditLog({ req, actor: firebaseActor || undefined, action: 'ANNOUNCEMENT_PUBLISHED', status: 'SUCCESS', resourceType: 'announcement', resourceId: String(inserted[0].id) });
     res.status(201).json({ item: inserted[0] });
   } catch (error) {
     console.error('Authorized announcement publish failed:', error);
-    res.status(500).json({ error: 'Unable to publish announcement.' });
+    res.status(500).json({ error: 'Unable to publish announcement. Please try again.' });
   }
 });
 
