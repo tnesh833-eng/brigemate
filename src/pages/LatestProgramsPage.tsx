@@ -69,6 +69,10 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
     setItems(initialAnnouncements);
   }, [initialAnnouncements]);
 
+  useEffect(() => {
+    void refreshAnnouncements();
+  }, []);
+
   const refreshAnnouncements = async () => {
     try {
       const res = await fetch('/api/announcements');
@@ -127,6 +131,10 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
         setPublishError(data.error || 'Unable to publish announcement.');
         return;
       }
+      const created = data?.item;
+      if (created && created.id) {
+        setItems((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
+      }
       setTitle('');
       setOrganizationName('');
       setContent('');
@@ -134,7 +142,7 @@ export const LatestProgramsPage: React.FC<LatestProgramsPageProps> = ({
       setImportantDates('');
       setLinkUrl('');
       setYoutubeUrl('');
-      setPublishSuccess('Program announcement published live.');
+      setPublishSuccess('Announcement published successfully. It is now visible to everyone.');
       setShowPublishForm(false);
       await refreshAnnouncements();
     } catch {
