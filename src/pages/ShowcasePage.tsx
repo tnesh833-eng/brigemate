@@ -88,6 +88,8 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     documentation: '',
     screenshots: [] as string[],
     documentationFiles: [] as Array<{ name: string; url: string }>,
+    projectImageUrl: '',
+    creatorProfileImageUrl: '',
     bookmarked: false,
     projectVisibility: 'public',
   });
@@ -104,19 +106,34 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     }
   }, [connected, user]);
 
+  const [loadError, setLoadError] = useState('');
+
   const loadProjects = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const params = new URLSearchParams();
       if (categoryFilter !== 'all') params.set('category', categoryFilter);
       if (search.trim()) params.set('search', search.trim());
       const res = await fetch(`/api/showcase?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setProjects(data.items || []);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Unable to load project showcase.');
       }
-    } catch {
-      // ignore network flicker
+      const items = Array.isArray(data.items) ? data.items : [];
+      // Defensive client-side dedupe by id.
+      const seen = new Set<string | number>();
+      setProjects(items.filter((p: any) => {
+        const key = p?.id ?? p?.slug ?? p?.submissionCode;
+        if (key === undefined || key === null) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }));
+    } catch (err) {
+      console.error('Showcase load failed:', err);
+      setLoadError(err instanceof Error ? err.message : 'Unable to load project showcase.');
+      setProjects([]);
     } finally {
       setLoading(false);
     }
@@ -137,6 +154,15 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     setScreenshotInput('');
   };
 
+  const uploadImageToServer = async (file: File): Promise<string> => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/uploads?kind=image', { method: 'POST', body: fd, credentials: 'include' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.url) throw new Error(data?.error || 'Image upload failed.');
+    return String(data.url);
+  };
+
   const handleUploadScreenshot = async (file: File) => {
     if (form.screenshots.length >= 4) {
       setSubmitMessage({ ok: false, text: 'Maximum 4 screenshots allowed per showcase project.' });
@@ -149,23 +175,47 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
     setUploadingShot(true);
     setSubmitMessage(null);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch('/api/uploads?kind=image', {
-        method: 'POST',
-        body: fd,
-        credentials: 'include',
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.url) {
-        throw new Error(data?.error || 'Unable to upload screenshot.');
-      }
-      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, String(data.url)] }));
+      const url = await uploadImageToServer(file);
+      setForm((prev) => ({ ...prev, screenshots: [...prev.screenshots, url], projectImageUrl: prev.projectImageUrl || url }));
     } catch (err) {
       setSubmitMessage({
         ok: false,
         text: err instanceof Error ? err.message : 'Unable to upload screenshot.',
       });
+    } finally {
+      setUploadingShot(false);
+    }
+  };
+
+  const handleUploadProjectImage = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      setSubmitMessage({ ok: false, text: 'Project image is too large. Please upload an image under 2MB.' });
+      return;
+    }
+    setUploadingShot(true);
+    setSubmitMessage(null);
+    try {
+      const url = await uploadImageToServer(file);
+      setForm((prev) => ({ ...prev, projectImageUrl: url, screenshots: prev.screenshots.length ? prev.screenshots : [url] }));
+    } catch (err) {
+      setSubmitMessage({ ok: false, text: err instanceof Error ? err.message : 'Unable to upload project image.' });
+    } finally {
+      setUploadingShot(false);
+    }
+  };
+
+  const handleUploadCreatorImage = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      setSubmitMessage({ ok: false, text: 'Profile image is too large. Please upload an image under 2MB.' });
+      return;
+    }
+    setUploadingShot(true);
+    setSubmitMessage(null);
+    try {
+      const url = await uploadImageToServer(file);
+      setForm((prev) => ({ ...prev, creatorProfileImageUrl: url }));
+    } catch (err) {
+      setSubmitMessage({ ok: false, text: err instanceof Error ? err.message : 'Unable to upload profile image.' });
     } finally {
       setUploadingShot(false);
     }
@@ -251,6 +301,22 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
       setSubmitMessage({ ok: false, text: 'Your full name is required.' });
       return;
     }
+    if (!form.projectImageUrl) {
+      setSubmitMessage({ ok: false, text: 'Project image/thumbnail is required.' });
+      return;
+    }
+    if (!form.creatorProfileImageUrl) {
+      setSubmitMessage({ ok: false, text: 'Creator profile image is required.' });
+      return;
+    }
+    if (!form.demoUrl.trim()) {
+      setSubmitMessage({ ok: false, text: 'Application/website URL is required.' });
+      return;
+    }
+    if (!form.linkedinUrl.trim()) {
+      setSubmitMessage({ ok: false, text: 'LinkedIn profile URL is required.' });
+      return;
+    }
     setSubmitting(true);
     setSubmitMessage(null);
     try {
@@ -296,6 +362,8 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
         documentation: '',
         screenshots: [],
         documentationFiles: [],
+        projectImageUrl: '',
+        creatorProfileImageUrl: '',
         bookmarked: false,
         projectVisibility: 'public',
       });
@@ -413,11 +481,20 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
               <div className="bg-white border border-[#CBD5E1]/30 rounded-2xl p-10 text-center space-y-4">
                 <ShieldCheck className="w-8 h-8 text-[#0F766E] mx-auto" aria-hidden="true" />
                 <h2 className="font-display text-2xl font-semibold text-[#0F172A]">
-                  {s.emptyTitle}
+                  {loadError ? 'Unable to load projects' : s.emptyTitle}
                 </h2>
                 <p className="text-sm text-[#334155]/75 max-w-xl mx-auto">
-                  {s.emptyDesc}
+                  {loadError || s.emptyDesc}
                 </p>
+                {loadError && (
+                  <button
+                    type="button"
+                    onClick={() => { void loadProjects(); }}
+                    className="px-5 py-2.5 rounded-lg bg-[#0F172A] text-white text-sm font-semibold"
+                  >
+                    Retry
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setTab('submit')}
@@ -429,7 +506,8 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {projects.map((proj) => {
-                  const firstShot = sanitizeLocalOrHttpUrl(proj.screenshots?.[0]);
+                  const firstShot = sanitizeLocalOrHttpUrl((proj as any).projectImageUrl || proj.screenshots?.[0]);
+                  const creatorAvatar = sanitizeLocalOrHttpUrl((proj as any).creatorProfileImageUrl);
                   const safeDemo = sanitizeHttpUrl(proj.demoUrl);
                   const safeGithub = sanitizeHttpUrl(proj.githubUrl);
                   const safeLinkedin =
@@ -452,10 +530,8 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                               onError={(e) => {
                                 const el = e.currentTarget;
                                 el.onerror = null;
-                                // Fade out the image first, then replace with placeholder
                                 el.style.transition = 'opacity 0.5s ease';
                                 el.style.opacity = '0';
-                                // Wait a moment then hide and show placeholder
                                 setTimeout(() => {
                                   el.style.display = 'none';
                                   const parent = el.parentElement;
@@ -463,7 +539,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                                     parent.classList.add('flex', 'items-center', 'justify-center', 'p-6', 'text-center');
                                     parent.innerHTML = `<span class="font-display text-lg text-[#0F172A]/70">Project Preview</span>`;
                                   }
-                                }, 3000);
+                                }, 1500);
                               }}
                             />
                           </div>
@@ -501,8 +577,12 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                           )}
 
                           <div className="pt-1 space-y-1 text-xs text-[#334155]/75">
-                            <p className="flex items-center gap-1.5 font-medium text-[#0F172A]">
-                              <UserCheck className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                            <p className="flex items-center gap-2 font-medium text-[#0F172A]">
+                              {creatorAvatar ? (
+                                <img src={creatorAvatar} alt={`${proj.displayName} profile`} className="w-6 h-6 rounded-full object-cover border border-[#DCE3EE]" loading="lazy" />
+                              ) : (
+                                <UserCheck className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                              )}
                               {proj.displayName}
                             </p>
                             {proj.institutionName && (
@@ -515,6 +595,12 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                               <p className="flex items-center gap-1.5">
                                 <GraduationCap className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
                                 {proj.collegeName}
+                              </p>
+                            )}
+                            {proj.contactEmail && (
+                              <p className="flex items-center gap-1.5 break-all">
+                                <Mail className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+                                {proj.contactEmail}
                               </p>
                             )}
                           </div>
@@ -531,7 +617,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 text-[#0F766E] hover:underline"
                               >
-                                {s.liveLink}
+                                View Project
                                 <ExternalLink className="w-3 h-3" aria-hidden="true" />
                               </a>
                             )}
@@ -554,7 +640,7 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                                 className="inline-flex items-center gap-1 text-[#0A66C2] hover:underline"
                               >
                                 <Linkedin className="w-3 h-3" aria-hidden="true" />
-                                Contact via LinkedIn
+                                View LinkedIn Profile
                               </a>
                             ) : proj.contactEmail ? (
                               <a
@@ -714,6 +800,40 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                   placeholder={s.projectDetailsPh}
                   className="w-full px-3 py-2.5 rounded-lg border border-[#CBD5E1]/40 text-sm"
                 />
+              </div>
+
+              {/* Required images */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">Project Image / Thumbnail <span className="text-red-600">*</span></label>
+                  <div className="flex items-center gap-3">
+                    <div className="w-20 h-20 rounded-lg border border-[#CBD5E1]/50 bg-[#F7F9FC] overflow-hidden flex items-center justify-center shrink-0">
+                      {form.projectImageUrl ? <img src={form.projectImageUrl} alt="Project thumbnail preview" className="w-full h-full object-cover" /> : <span className="text-[10px] text-[#64748B] text-center px-1">No image</span>}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#EEF3F8] text-[#0F172A] text-xs font-semibold cursor-pointer hover:bg-[#E2E8F0]">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingShot ? 'Uploading...' : 'Upload Image'}
+                      <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={uploadingShot}
+                        onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleUploadProjectImage(f); e.currentTarget.value=''; }} />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[#64748B]">Used as the main project card image. Max 2MB.</p>
+                </div>
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">Creator Profile Image</label>
+                  <div className="flex items-center gap-3">
+                    <div className="w-20 h-20 rounded-full border border-[#CBD5E1]/50 bg-[#F7F9FC] overflow-hidden flex items-center justify-center shrink-0">
+                      {form.creatorProfileImageUrl ? <img src={form.creatorProfileImageUrl} alt="Creator profile preview" className="w-full h-full object-cover" /> : <span className="text-[10px] text-[#64748B] text-center px-1">No photo</span>}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#EEF3F8] text-[#0F172A] text-xs font-semibold cursor-pointer hover:bg-[#E2E8F0]">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      {uploadingShot ? 'Uploading...' : 'Upload Photo'}
+                      <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={uploadingShot}
+                        onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleUploadCreatorImage(f); e.currentTarget.value=''; }} />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[#64748B]">Optional but recommended for the public showcase card.</p>
+                </div>
               </div>
 
               {/* Project Screenshots */}
@@ -933,10 +1053,11 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                    {s.linkedinUrl}
+                    {s.linkedinUrl} <span className="text-red-600">*</span>
                   </label>
                   <input
                     type="url"
+                    required
                     value={form.linkedinUrl}
                     onChange={(e) => setForm({ ...form, linkedinUrl: e.target.value })}
                     placeholder={s.linkedinUrlPh}
@@ -955,10 +1076,11 @@ export const ShowcasePage: React.FC<ShowcasePageProps> = ({ onNavigate }) => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                    {s.liveUrlLabel}
+                    {s.liveUrlLabel} <span className="text-red-600">*</span>
                   </label>
                   <input
                     type="url"
+                    required
                     value={form.demoUrl}
                     onChange={(e) => setForm({ ...form, demoUrl: e.target.value })}
                     placeholder="https://your-live-project.vercel.app"

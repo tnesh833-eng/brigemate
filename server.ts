@@ -53,6 +53,7 @@ import {
   adminNotifications,
   announcements,
   aptitudeQuestions,
+  auditLogs,
   callBookings,
   clientInquiries,
   communityPostComments,
@@ -73,6 +74,9 @@ import {
   showcaseInquiries,
   showcaseProjects,
   siteSettings,
+  studentProfiles,
+  twoFactorVerifications,
+  userTwoFactor,
   videoComments,
   videoLikes,
   videos,
@@ -87,7 +91,28 @@ import {
   DEFAULT_SITE_CONFIG,
   ensureBaselineSeed,
 } from './src/db/seed.ts';
-import { STORAGE_BUCKET, downloadStorageObject, isStoredObjectRef, isSupabaseStorageConfigured, parseStoredObjectRef, uploadBufferToStorage } from './src/lib/supabase-storage.ts';
+import { STORAGE_BUCKET, downloadStorageObject, getSignedStorageUrl, isStoredObjectRef, isSupabaseStorageConfigured, parseStoredObjectRef, uploadBufferToStorage } from './src/lib/supabase-storage.ts';
+import {
+  TWO_FA_COOKIE_NAME,
+  actorOwnsRecord,
+  buildOtpAuthUri,
+  decryptSecret,
+  encryptSecret,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  getAuthenticatedActor,
+  isApprovedPublicShowcase,
+  issue2FAVerificationToken,
+  normalizePublicFields,
+  requireFresh2FA,
+  sha256Hex,
+  toPrivateShowcaseProject,
+  toPublicShowcaseProject,
+  validate2FARequest,
+  verifyTotpCode,
+  writeAuditLog,
+  type AuthenticatedActor,
+} from './src/lib/security.ts';
 
 function resolveStoredUrl(value: unknown): string {
   const v = String(value ?? '').trim();
@@ -149,6 +174,7 @@ import {
   sendAdminRequirementEmail,
   sendAdminShowcaseEmail,
   sendShowcaseProjectInquiryEmail,
+  deliverEmail,
 } from './src/lib/email-server.ts';
 import { notifyFounder, getFounderDailySummary } from './src/lib/founder-notify.ts';
 import { RAZORPAY_KEY_ID, isRazorpayConfigured, createRazorpayOrder, fetchRazorpayPayment, verifyRazorpaySignature, verifyRazorpayWebhookSignature } from './src/lib/razorpay.ts';
@@ -177,6 +203,13 @@ try {
 
 const app = express();
 app.set('trust proxy', 1);
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 app.use(cookieParser());
 app.use(express.json({ limit: '6mb', verify: (req: any, _res, buf) => { req.rawBody = buf?.toString('utf8') || ''; } }));
 
@@ -208,6 +241,44 @@ async function ensurePaymentTransactionsTable() {
   paymentTableEnsured = true;
 }
 
+
+let emailOtpTableEnsured = false;
+async function ensureEmailOtpTable() {
+  if (emailOtpTableEnsured) return;
+  if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) { emailOtpTableEnsured = true; return; }
+  const pool = createPool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS email_otp_challenges (
+      id SERIAL PRIMARY KEY,
+      actor_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      consumed_at TIMESTAMPTZ,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_email_otp_actor_created ON email_otp_challenges(actor_id, created_at DESC);
+  `);
+  emailOtpTableEnsured = true;
+}
+
+const otpLockoutMap = new Map<string, { count: number; lockedUntil: number }>();
+function checkOtpLockout(key: string, maxFails = 8, lockMs = 10 * 60_000) {
+  const now = Date.now();
+  const rec = otpLockoutMap.get(key);
+  if (rec && rec.lockedUntil > now) return { ok: false, retryAfterMs: rec.lockedUntil - now };
+  if (rec && rec.lockedUntil <= now) otpLockoutMap.delete(key);
+  return { ok: true, retryAfterMs: 0 };
+}
+function recordOtpFailure(key: string, maxFails = 8, lockMs = 10 * 60_000) {
+  const now = Date.now();
+  const rec = otpLockoutMap.get(key) || { count: 0, lockedUntil: 0 };
+  rec.count += 1;
+  if (rec.count >= maxFails) { rec.lockedUntil = now + lockMs; rec.count = 0; }
+  otpLockoutMap.set(key, rec);
+}
+function clearOtpFailures(key: string) { otpLockoutMap.delete(key); }
 let showcaseSchemaEnsured = false;
 async function ensureShowcaseSchema() {
   if (showcaseSchemaEnsured) return;
@@ -241,8 +312,67 @@ async function ensureShowcaseSchema() {
     ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS sheets_sync_status TEXT NOT NULL DEFAULT 'Pending';
     ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS admin_notes TEXT NOT NULL DEFAULT '';
     ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS public_fields JSONB NOT NULL DEFAULT '{"showAuthorName":true,"showInstitution":true,"showDemoUrl":true,"showGithubUrl":true,"showLinkedInUrl":true}'::jsonb;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS liked_by JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS comments JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;
     ALTER TABLE showcase_projects ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    CREATE TABLE IF NOT EXISTS student_profiles (
+      id SERIAL PRIMARY KEY,
+      actor_id TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      college_name TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      graduation_year TEXT NOT NULL DEFAULT '',
+      skills JSONB NOT NULL DEFAULT '[]'::jsonb,
+      achievements JSONB NOT NULL DEFAULT '[]'::jsonb,
+      github_url TEXT NOT NULL DEFAULT '',
+      linkedin_url TEXT NOT NULL DEFAULT '',
+      portfolio_url TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS user_two_factor (
+      id SERIAL PRIMARY KEY,
+      actor_id TEXT NOT NULL UNIQUE,
+      actor_email TEXT NOT NULL DEFAULT '',
+      totp_secret_encrypted TEXT NOT NULL,
+      recovery_codes_hash JSONB NOT NULL DEFAULT '[]'::jsonb,
+      is_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      last_used_step INTEGER,
+      verified_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS two_factor_verifications (
+      id SERIAL PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      actor_id TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'sensitive_read',
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ,
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id SERIAL PRIMARY KEY,
+      actor_id TEXT NOT NULL DEFAULT 'anonymous',
+      actor_email TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT 'anonymous',
+      action TEXT NOT NULL,
+      resource_type TEXT NOT NULL DEFAULT '',
+      resource_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'SUCCESS',
+      reason TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
   // Backfill new status fields from legacy moderation_status.
   await pool.query(`
@@ -261,8 +391,50 @@ async function ensureShowcaseSchema() {
     project_image_url = CASE
       WHEN COALESCE(project_image_url,'') = '' AND jsonb_typeof(screenshots) = 'array' AND jsonb_array_length(screenshots) > 0 THEN COALESCE(screenshots->>0, '')
       ELSE project_image_url
-    END
+    END,
+    visibility = CASE WHEN COALESCE(BTRIM(visibility),'') = '' THEN 'public' ELSE visibility END,
+    submission_code = CASE WHEN COALESCE(BTRIM(submission_code),'') = '' THEN 'SHW-' || id::text ELSE submission_code END
   `).catch(() => {});
+
+  // Remove obvious duplicate showcase records (same project submitted multiple times).
+  // Keep the best record: approved/published first, then most recently updated/created.
+  await pool.query(`
+    WITH ranked AS (
+      SELECT id,
+        ROW_NUMBER() OVER (
+          PARTITION BY LOWER(BTRIM(title)), LOWER(BTRIM(contact_email))
+          ORDER BY
+            CASE
+              WHEN UPPER(COALESCE(approval_status,'')) IN ('PUBLISHED','APPROVED') THEN 3
+              WHEN LOWER(COALESCE(moderation_status,'')) IN ('approved','published') THEN 3
+              WHEN UPPER(COALESCE(approval_status,'')) = 'PENDING' THEN 2
+              ELSE 1
+            END DESC,
+            COALESCE(updated_at, created_at) DESC,
+            id DESC
+        ) AS rn
+      FROM showcase_projects
+      WHERE COALESCE(BTRIM(title),'') <> '' AND COALESCE(BTRIM(contact_email),'') <> ''
+    )
+    DELETE FROM showcase_projects sp
+    USING ranked r
+    WHERE sp.id = r.id AND r.rn > 1
+  `).catch((e) => console.error('Showcase duplicate cleanup skipped:', e?.message || e));
+
+  // Ensure every project has a stable submission code (used as unique public/reference ID).
+  await pool.query(`
+    UPDATE showcase_projects
+    SET submission_code = 'SHW-' || id::text
+    WHERE COALESCE(BTRIM(submission_code),'') = ''
+  `).catch(() => {});
+
+  // Unique index for submission code (non-empty). Prevents duplicate reference IDs.
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS showcase_projects_submission_code_uidx
+    ON showcase_projects (submission_code)
+    WHERE COALESCE(BTRIM(submission_code),'') <> ''
+  `).catch((e) => console.error('Showcase submission_code unique index skipped:', e?.message || e));
+
   showcaseSchemaEnsured = true;
 }
 
@@ -364,6 +536,35 @@ app.get('/uploads/:filename', (req: Request, res: Response) => {
   res.sendFile(resolved);
 });
 
+async function canActorAccessPrivateDocumentRef(actor: AuthenticatedActor, ref: string): Promise<boolean> {
+  if (actor.isAdmin) return true;
+  const allShowcase = await db.select().from(showcaseProjects);
+  for (const proj of allShowcase) {
+    const files = Array.isArray(proj.documentationFiles) ? proj.documentationFiles : [];
+    const matchesFile = files.some((f: any) => String(f?.url || '').includes(ref));
+    if (matchesFile && actorOwnsRecord(actor, [proj.authorSub, proj.creatorUserId], [proj.contactEmail])) {
+      return true;
+    }
+  }
+  const allInq = await db.select().from(clientInquiries);
+  for (const inq of allInq) {
+    const files = Array.isArray(inq.referenceFiles) ? inq.referenceFiles : [];
+    const matchesFile = files.some((f: any) => String(f?.url || '').includes(ref));
+    if (matchesFile && actorOwnsRecord(actor, [inq.linkedinSub], [inq.email])) {
+      return true;
+    }
+  }
+  const allReqs = await db.select().from(projectRequirements);
+  for (const r of allReqs) {
+    const files = Array.isArray(r.referenceFiles) ? r.referenceFiles : [];
+    const matchesFile = files.some((f: any) => String(f?.url || '').includes(ref));
+    if (matchesFile && actorOwnsRecord(actor, [], [r.email])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 app.get('/api/storage/object', async (req: Request, res: Response) => {
   try {
     const ref = String(req.query.ref ?? '').trim();
@@ -373,14 +574,65 @@ app.get('/api/storage/object', async (req: Request, res: Response) => {
       return;
     }
 
-    // Access control: docs/private require auth/admin; public media folders are readable.
-    const isPublicFolder = /^(images|public|showcase|community|videos|avatars|services|opportunities|portfolio|thumbnails|documents)\//.test(parsed.path);
+    // Access control: private documents NEVER fall into public media folders.
+    const isPublicFolder = /^(images|public|showcase|community|videos|avatars|services|opportunities|portfolio|thumbnails)\//.test(parsed.path);
     if (!isPublicFolder) {
-      const authed = (await isFirebaseAdminRequest(req)) || Boolean(await getLinkedInUserFromRequest(req));
-      if (!authed) {
+      const actor = await getAuthenticatedActor(req);
+      if (!actor) {
+        await writeAuditLog({
+          req,
+          action: 'PRIVATE_DOCUMENT_ACCESS',
+          resourceType: 'storage_object',
+          resourceId: parsed.path,
+          status: 'DENIED',
+          reason: 'Unauthenticated request',
+        });
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
+
+      const twoFa = await validate2FARequest(req, actor, ['document_download', 'sensitive_read', 'admin_action']);
+      if (!twoFa.ok) {
+        await writeAuditLog({
+          req,
+          actor,
+          action: 'PRIVATE_DOCUMENT_2FA_REQUIRED',
+          resourceType: 'storage_object',
+          resourceId: parsed.path,
+          status: 'DENIED',
+          reason: twoFa.reason || '2FA required',
+        });
+        res.status(403).json({
+          error: twoFa.reason || 'Two-factor authentication verification required.',
+          code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+          enrolled: Boolean(twoFa.enrolled),
+        });
+        return;
+      }
+
+      const allowed = await canActorAccessPrivateDocumentRef(actor, ref);
+      if (!allowed) {
+        await writeAuditLog({
+          req,
+          actor,
+          action: 'PRIVATE_DOCUMENT_IDOR_DENIED',
+          resourceType: 'storage_object',
+          resourceId: parsed.path,
+          status: 'DENIED',
+          reason: 'Actor does not own document',
+        });
+        res.status(403).json({ error: 'Forbidden: You do not have permission to access this document.' });
+        return;
+      }
+
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'PRIVATE_DOCUMENT_DOWNLOAD',
+        resourceType: 'storage_object',
+        resourceId: parsed.path,
+        status: 'SUCCESS',
+      });
     }
 
     if (!isSupabaseStorageConfigured()) {
@@ -397,11 +649,76 @@ app.get('/api/storage/object', async (req: Request, res: Response) => {
     const arrayBuffer = await downloaded.data.arrayBuffer();
     const buf = Buffer.from(arrayBuffer);
     if (downloaded.contentType) res.setHeader('Content-Type', downloaded.contentType);
-    res.setHeader('Cache-Control', isPublicFolder ? 'public, max-age=31536000, immutable' : 'private, max-age=60');
+    res.setHeader('Cache-Control', isPublicFolder ? 'public, max-age=31536000, immutable' : 'private, no-store');
     res.status(200).send(buf);
   } catch (error) {
     console.error('Storage object fetch failed:', error);
     res.status(500).json({ error: 'Unable to load file.' });
+  }
+});
+
+app.get('/api/private/documents/signed-url', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const ref = String(req.query.ref ?? '').trim();
+    const parsed = parseStoredObjectRef(ref);
+    if (!parsed) {
+      res.status(400).json({ error: 'Invalid document reference.' });
+      return;
+    }
+
+    const twoFa = await validate2FARequest(req, actor, ['document_download', 'sensitive_read', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'DOCUMENT_SIGNED_URL_2FA_REQUIRED',
+        resourceType: 'storage_object',
+        resourceId: parsed.path,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication required.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
+
+    const allowed = await canActorAccessPrivateDocumentRef(actor, ref);
+    if (!allowed) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'DOCUMENT_SIGNED_URL_IDOR_DENIED',
+        resourceType: 'storage_object',
+        resourceId: parsed.path,
+        status: 'DENIED',
+        reason: 'Actor does not own document',
+      });
+      res.status(403).json({ error: 'Forbidden: You do not have permission to access this document.' });
+      return;
+    }
+
+    const signedUrl = await getSignedStorageUrl(ref, 60);
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'DOCUMENT_SIGNED_URL_ISSUED',
+      resourceType: 'storage_object',
+      resourceId: parsed.path,
+      status: 'SUCCESS',
+      metadata: { expiresInSeconds: 60 },
+    });
+
+    res.json({
+      signedUrl: signedUrl || `/api/storage/object?ref=${encodeURIComponent(ref)}`,
+      expiresInSeconds: 60,
+    });
+  } catch (error) {
+    console.error('Signed URL generation failed:', error);
+    res.status(500).json({ error: 'Unable to generate signed document URL.' });
   }
 });
 
@@ -682,59 +999,199 @@ app.post('/api/uploads/multiple', (req: Request, res: Response) => {
 // (Removed duplicate broken GET /api/showcase handler that shadowed the real public showcase listing below.)
 // The canonical public listing is defined later as GET /api/showcase.
 
-// Get single project by ID
+// Search public approved projects with filters (must be before :id)
+app.get('/api/showcase/search', async (req: Request, res: Response) => {
+  try {
+    await ensureShowcaseSchema().catch(() => {});
+    const category = req.query.category?.toString().trim();
+    const search = req.query.q?.toString().trim();
+    const minViews = req.query.minViews ? Number(req.query.minViews) : undefined;
+    const maxViews = req.query.maxViews ? Number(req.query.maxViews) : undefined;
+
+    const conditions: any[] = [
+      showcasePublicWhereClause(),
+      inArray(showcaseProjects.visibility, ['public', 'featured']),
+    ];
+
+    if (category && category !== 'all') {
+      conditions.push(eq(showcaseProjects.category, category));
+    }
+    if (search) {
+      conditions.push(ilike(showcaseProjects.title, `%${search}%`));
+    }
+    if (minViews !== undefined && !Number.isNaN(minViews)) {
+      conditions.push(sql`${showcaseProjects.viewCount} >= ${minViews}`);
+    }
+    if (maxViews !== undefined && !Number.isNaN(maxViews)) {
+      conditions.push(sql`${showcaseProjects.viewCount} <= ${maxViews}`);
+    }
+
+    const rows = await db
+      .select()
+      .from(showcaseProjects)
+      .where(and(...conditions))
+      .orderBy(desc(showcaseProjects.viewCount), desc(showcaseProjects.createdAt))
+      .limit(50);
+
+    const items = rows.filter(isApprovedPublicShowcase).map(toPublicShowcaseProject);
+    res.json({ items, total: items.length });
+  } catch (error) {
+    console.error('Project search failed:', error);
+    res.status(500).json({ error: 'Unable to search projects.' });
+  }
+});
+
+// Get trending public approved projects (must be before :id)
+app.get('/api/showcase/trending', async (req: Request, res: Response) => {
+  try {
+    await ensureShowcaseSchema().catch(() => {});
+    const timeFilter = req.query.days ? Math.max(1, Math.min(365, Number(req.query.days) || 7)) : 7;
+    const cutoffDate = new Date();
+    cutoffDate.setDate(cutoffDate.getDate() - timeFilter);
+
+    const rows = await db
+      .select()
+      .from(showcaseProjects)
+      .where(and(
+        showcasePublicWhereClause(),
+        inArray(showcaseProjects.visibility, ['public', 'featured']),
+      ))
+      .orderBy(desc(showcaseProjects.viewCount), desc(showcaseProjects.createdAt))
+      .limit(20);
+
+    const items = rows
+      .filter((r) => isApprovedPublicShowcase(r) && new Date(r.createdAt) >= cutoffDate)
+      .slice(0, 10)
+      .map(toPublicShowcaseProject);
+
+    res.json({ items });
+  } catch (error) {
+    console.error('Trending projects fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load trending projects.' });
+  }
+});
+
+// Get single public approved project by ID (sanitized public DTO only)
 app.get('/api/showcase/:id', async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
+    await ensureShowcaseSchema().catch(() => {});
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
     const project = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
-    if (project.length === 0) {
+    if (project.length === 0 || !isApprovedPublicShowcase(project[0])) {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
 
     const proj = project[0];
+    await db
+      .update(showcaseProjects)
+      .set({ viewCount: sql`${showcaseProjects.viewCount} + 1` })
+      .where(eq(showcaseProjects.id, proj.id))
+      .catch(() => {});
 
-    // Check visibility: public projects visible to all, private only owner/admin
-    const isPublic = proj.visibility === 'public';
-    const isFeatured = proj.visibility === 'featured';
-    const isOwner = viewer?.linkedinSub === proj.authorSub;
-    const isAdmin = viewer?.role === 'admin';
-
-    if (!isPublic && !isFeatured && !isOwner && !isAdmin) {
-      res.status(404).json({ error: 'Project not found.' });
-      return;
-    }
-
-    // Increment view count (only for public/featured projects visible to all)
-    if (isPublic || isFeatured || isOwner || isAdmin) {
-      await db
-        .update(showcaseProjects)
-        .set({ viewCount: sql`viewCount + 1` } as any)
-        .where(eq(showcaseProjects.id, proj.id));
-    }
-
-    res.json({ project: proj });
+    res.json({ project: toPublicShowcaseProject({ ...proj, viewCount: (proj.viewCount || 0) + 1 }) });
   } catch (error) {
     console.error('Project detail fetch failed:', error);
     res.status(500).json({ error: 'Unable to load project details.' });
   }
 });
 
-// Edit project (authorised owner only)
-app.put('/api/showcase/:id', async (req: Request, res: Response) => {
+// Private project details (owner or admin + mandatory fresh 2FA)
+app.get('/api/private/showcase/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
+    await ensureShowcaseSchema().catch(() => {});
+    const actor = req.actor!;
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_read', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'PRIVATE_SHOWCASE_2FA_REQUIRED',
+        resourceType: 'showcase_project',
+        resourceId: numId,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(showcaseProjects)
+      .where(eq(showcaseProjects.id, numId))
+      .limit(1);
+
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const proj = rows[0];
+    if (!actorOwnsRecord(actor, [proj.authorSub, proj.creatorUserId], [proj.contactEmail])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'PRIVATE_SHOWCASE_IDOR_DENIED',
+        resourceType: 'showcase_project',
+        resourceId: numId,
+        status: 'DENIED',
+        reason: 'Actor does not own project',
+      });
+      res.status(403).json({ error: 'Forbidden: You can only access your own private project details.' });
+      return;
+    }
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'PRIVATE_SHOWCASE_READ',
+      resourceType: 'showcase_project',
+      resourceId: numId,
+      status: 'SUCCESS',
+    });
+
+    res.json({ project: toPrivateShowcaseProject(proj) });
+  } catch (error) {
+    console.error('Private project detail fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load private project details.' });
+  }
+});
+
+// Edit project (authorised owner or admin; fresh 2FA required)
+app.put('/api/showcase/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
     const proj = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
     if (proj.length === 0) {
@@ -742,57 +1199,98 @@ app.put('/api/showcase/:id', async (req: Request, res: Response) => {
       return;
     }
 
-    // Check ownership or admin
-    const isOwner = proj[0].authorSub === viewer?.linkedinSub;
-    const isAdmin = viewer?.role === 'admin';
-
-    if (!isOwner && !isAdmin) {
+    if (!actorOwnsRecord(actor, [proj[0].authorSub, proj[0].creatorUserId], [proj[0].contactEmail])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'SHOWCASE_EDIT_IDOR_DENIED',
+        resourceType: 'showcase_project',
+        resourceId: numId,
+        status: 'DENIED',
+        reason: 'Unauthorized edit attempt',
+      });
       res.status(403).json({ error: 'Unauthorized. Only the project owner or admin can edit.' });
       return;
     }
 
-    const b = req.body ?? {};
-    const termsAccepted = Boolean(b.termsAccepted);
-    const riskAccepted = Boolean(b.riskAccepted);
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_write', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'SHOWCASE_EDIT_2FA_REQUIRED',
+        resourceType: 'showcase_project',
+        resourceId: numId,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required to update project.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
 
-    // Preserve visibility if not explicitly changed, otherwise allow owner/admin to update
-    const newVisibility = b.visibility !== undefined ? String(b.visibility).trim() : proj[0].visibility;
-    // Validate visibility value
+    const b = req.body ?? {};
+    const termsAccepted = b.termsAccepted !== undefined ? Boolean(b.termsAccepted) : proj[0].termsAccepted;
+    const riskAccepted = b.riskAccepted !== undefined ? Boolean(b.riskAccepted) : proj[0].riskAccepted;
+    const newVisibility = b.visibility !== undefined ? String(b.visibility).trim().toLowerCase() : proj[0].visibility;
     const validVisibilities = ['public', 'featured', 'private'];
     const finalVisibility = validVisibilities.includes(newVisibility) ? newVisibility : proj[0].visibility;
+    const finalPublicFields =
+      b.publicFields !== undefined
+        ? normalizePublicFields(b.publicFields)
+        : normalizePublicFields(proj[0].publicFields);
 
     const updated = await db
       .update(showcaseProjects)
       .set({
-        title: String(b.title ?? proj[0].title).trim(),
-        category: String(b.category ?? proj[0].category).trim(),
-        technologiesUsed: String(b.technologiesUsed ?? proj[0].technologiesUsed).trim(),
-        summary: String(b.summary ?? proj[0].summary).trim(),
-        documentation: String(b.documentation ?? proj[0].documentation).trim(),
+        title: String(b.title ?? proj[0].title).trim().slice(0, 160),
+        category: String(b.category ?? proj[0].category).trim().slice(0, 100),
+        technologiesUsed: String(b.technologiesUsed ?? proj[0].technologiesUsed).trim().slice(0, 300),
+        summary: String(b.summary ?? proj[0].summary).trim().slice(0, 2000),
+        documentation: String(b.documentation ?? proj[0].documentation).trim().slice(0, 8000),
         termsAccepted,
         riskAccepted,
         visibility: finalVisibility,
+        publicFields: finalPublicFields,
         updatedAt: new Date(),
       })
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .returning();
 
-    res.json({ project: updated[0] });
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'SHOWCASE_UPDATED',
+      resourceType: 'showcase_project',
+      resourceId: numId,
+      status: 'SUCCESS',
+      metadata: { visibility: finalVisibility, publicFields: finalPublicFields },
+    });
+
+    res.json({ project: toPrivateShowcaseProject(updated[0]) });
   } catch (error) {
     console.error('Project edit failed:', error);
     res.status(500).json({ error: 'Unable to edit project.' });
   }
 });
 
-// Delete project (authorised owner only)
-app.delete('/api/showcase/:id', async (req: Request, res: Response) => {
+// Delete project (authorised owner or admin; fresh 2FA required)
+app.delete('/api/showcase/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
+    const actor = req.actor!;
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
     const proj = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
     if (proj.length === 0) {
@@ -800,18 +1298,39 @@ app.delete('/api/showcase/:id', async (req: Request, res: Response) => {
       return;
     }
 
-    // Check ownership or admin
-    const isOwner = proj[0].authorSub === viewer?.linkedinSub;
-    const isAdmin = viewer?.role === 'admin';
-
-    if (!isOwner && !isAdmin) {
+    if (!actorOwnsRecord(actor, [proj[0].authorSub, proj[0].creatorUserId], [proj[0].contactEmail])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'SHOWCASE_DELETE_IDOR_DENIED',
+        resourceType: 'showcase_project',
+        resourceId: numId,
+        status: 'DENIED',
+        reason: 'Unauthorized delete attempt',
+      });
       res.status(403).json({ error: 'Unauthorized. Only the project owner or admin can delete.' });
       return;
     }
 
-    await db
-      .delete(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)));
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_write', 'admin_action']);
+    if (!twoFa.ok) {
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required to delete project.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
+
+    await db.delete(showcaseProjects).where(eq(showcaseProjects.id, numId));
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'SHOWCASE_DELETED',
+      resourceType: 'showcase_project',
+      resourceId: numId,
+      status: 'SUCCESS',
+    });
 
     res.json({ success: true, message: 'Project deleted successfully.' });
   } catch (error) {
@@ -820,56 +1339,46 @@ app.delete('/api/showcase/:id', async (req: Request, res: Response) => {
   }
 });
 
-// Like a project
-app.post('/api/showcase/:id/like', async (req: Request, res: Response) => {
+// Like a public approved project (authenticated)
+app.post('/api/showcase/:id/like', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
+    const actor = req.actor!;
+    const numId = Number(req.params.id);
     const proj = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
-    if (proj.length === 0) {
+    if (proj.length === 0 || !isApprovedPublicShowcase(proj[0])) {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
 
-    // Toggle like
-    const alreadyLiked = ((proj[0] as any).likedBy || []).includes(viewer?.linkedinSub || '');
-    let liked = false;
+    const existingLikes = Array.isArray(proj[0].likedBy) ? proj[0].likedBy : [];
+    const alreadyLiked = existingLikes.includes(actor.actorId);
+    const nextLikedBy = alreadyLiked
+      ? existingLikes.filter((x) => x !== actor.actorId)
+      : [...existingLikes, actor.actorId];
 
-    if (alreadyLiked) {
-      // Unlike
-      await db
-        .update(showcaseProjects)
-        .set({ likedBy: (((proj[0] as any).likedBy || []).filter((x: string) => x !== viewer?.linkedinSub)) } as any)
-        .where(eq(showcaseProjects.id, Number(id)));
-      liked = false;
-    } else {
-      // Like
-      const likedBy = (proj[0] as any).likedBy ? [...((proj[0] as any).likedBy), viewer?.linkedinSub || ''] : [viewer?.linkedinSub || ''];
-      await db
-        .update(showcaseProjects)
-        .set({ likedBy } as any)
-        .where(eq(showcaseProjects.id, Number(id)));
-      liked = true;
-    }
+    await db
+      .update(showcaseProjects)
+      .set({ likedBy: nextLikedBy })
+      .where(eq(showcaseProjects.id, numId));
 
-    res.json({ liked });
+    res.json({ liked: !alreadyLiked });
   } catch (error) {
     console.error('Project like failed:', error);
     res.status(500).json({ error: 'Unable to like project.' });
   }
 });
 
-// Add comment to project
-app.post('/api/showcase/:id/comment', async (req: Request, res: Response) => {
+// Add comment to public approved project (authenticated)
+app.post('/api/showcase/:id/comment', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
-    const content = String(req.body?.content ?? '').trim();
+    const actor = req.actor!;
+    const numId = Number(req.params.id);
+    const content = String(req.body?.content ?? '').trim().slice(0, 1000);
 
     if (!content) {
       res.status(400).json({ error: 'Comment content is required.' });
@@ -879,29 +1388,30 @@ app.post('/api/showcase/:id/comment', async (req: Request, res: Response) => {
     const proj = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
-    if (proj.length === 0) {
+    if (proj.length === 0 || !isApprovedPublicShowcase(proj[0])) {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
 
-    const comments = ((proj[0] as any).comments || []) as any[];
-    comments.push({
+    const comments = Array.isArray(proj[0].comments) ? [...proj[0].comments] : [];
+    const newComment = {
       id: Date.now().toString(),
-      authorSub: viewer?.linkedinSub || '',
-      authorName: viewer?.fullName || 'Anonymous',
+      authorSub: actor.actorId,
+      authorName: actor.fullName || 'Member',
       content,
       createdAt: new Date().toISOString(),
-    });
+    };
+    comments.push(newComment);
 
     await db
       .update(showcaseProjects)
-      .set({ comments } as any)
-      .where(eq(showcaseProjects.id, Number(id)));
+      .set({ comments })
+      .where(eq(showcaseProjects.id, numId));
 
-    res.json({ comment: comments[comments.length - 1] });
+    res.json({ comment: newComment });
   } catch (error) {
     console.error('Project comment failed:', error);
     res.status(500).json({ error: 'Unable to add comment.' });
@@ -911,100 +1421,44 @@ app.post('/api/showcase/:id/comment', async (req: Request, res: Response) => {
 // Report project
 app.post('/api/showcase/:id/report', async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-    const viewer = await getLinkedInUserFromRequest(req);
-    const reason = String(req.body?.reason ?? '').trim() || 'Inappropriate content';
+    const numId = Number(req.params.id);
+    const actor = await getAuthenticatedActor(req);
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 500) || 'Inappropriate content';
 
     const proj = await db
       .select()
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.id, Number(id)))
+      .where(eq(showcaseProjects.id, numId))
       .limit(1);
 
-    if (proj.length === 0) {
+    if (proj.length === 0 || !isApprovedPublicShowcase(proj[0])) {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
 
-    // Add moderation note
-    const adminNotes = proj[0].adminNotes ? `${proj[0].adminNotes}\n${new Date().toISOString()} - Report by ${viewer?.email || 'anonymous'}: ${reason}` : `${new Date().toISOString()} - Report by ${viewer?.email || 'anonymous'}: ${reason}`;
+    const reporter = actor?.email || 'anonymous';
+    const adminNotes = proj[0].adminNotes
+      ? `${proj[0].adminNotes}\n${new Date().toISOString()} - Report by ${reporter}: ${reason}`
+      : `${new Date().toISOString()} - Report by ${reporter}: ${reason}`;
 
     await db
       .update(showcaseProjects)
-      .set({ adminNotes, moderationStatus: 'PendingReview' })
-      .where(eq(showcaseProjects.id, Number(id)));
+      .set({ adminNotes })
+      .where(eq(showcaseProjects.id, numId));
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'SHOWCASE_REPORTED',
+      resourceType: 'showcase_project',
+      resourceId: numId,
+      status: 'SUCCESS',
+    });
 
     res.json({ success: true, message: 'Project reported for review.' });
   } catch (error) {
     console.error('Project report failed:', error);
     res.status(500).json({ error: 'Unable to report project.' });
-  }
-});
-
-// Search projects with filters
-app.get('/api/showcase/search', async (req: Request, res: Response) => {
-  try {
-    const category = req.query.category?.toString();
-    const search = req.query.q?.toString();
-    const minViews = req.query.minViews ? Number(req.query.minViews) : undefined;
-    const maxViews = req.query.maxViews ? Number(req.query.maxViews) : undefined;
-
-    const conditions: any[] = [eq(showcaseProjects.moderationStatus, 'Approved')];
-
-    if (category) {
-      conditions.push(eq(showcaseProjects.category, category));
-    }
-    if (search) {
-      conditions.push(ilike(showcaseProjects.title, `%${search}%`));
-    }
-    if (minViews !== undefined) {
-      conditions.push(sql`(showcaseProjects as any).viewCount >= ${minViews}`);
-    }
-    if (maxViews !== undefined) {
-      conditions.push(sql`(showcaseProjects as any).viewCount <= ${maxViews}`);
-    }
-
-    const items = await db
-      .select()
-      .from(showcaseProjects)
-      .where(and(...conditions))
-      .orderBy(desc((showcaseProjects as any).viewCount))
-      .limit(50);
-
-    const total = await db
-      .select({ count: sql`count(*)::int` })
-      .from(showcaseProjects)
-      .where(and(...conditions));
-
-    res.json({ items, total: total[0]?.count ?? 0 });
-  } catch (error) {
-    console.error('Project search failed:', error);
-    res.status(500).json({ error: 'Unable to search projects.' });
-  }
-});
-
-// Get trending projects
-app.get('/api/showcase/trending', async (req: Request, res: Response) => {
-  try {
-    const timeFilter = req.query.days ? Number(req.query.days) : 7; // default 7 days
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - timeFilter);
-
-    const items = await db
-      .select()
-      .from(showcaseProjects)
-      .where(and(
-        eq(showcaseProjects.moderationStatus, 'Approved'),
-        sql`(showcaseProjects as any).viewCount > 0`,
-        sql`showcaseProjects.createdAt >= ${cutoffDate.toISOString()}`
-      ))
-      .orderBy(desc((showcaseProjects as any).viewCount))
-      .limit(10);
-
-    res.json({ items });
-  } catch (error) {
-    console.error('Trending projects fetch failed:', error);
-    res.status(500).json({ error: 'Unable to load trending projects.' });
   }
 });
 
@@ -1545,6 +1999,7 @@ app.put('/api/auth/linkedin/profile', async (req: Request, res: Response) => {
     res.status(403).json({ error: 'Invalid request origin.' });
     return;
   }
+  const actor = await getAuthenticatedActor(req);
   const user = await getLinkedInUserFromRequest(req);
 
   try {
@@ -1554,7 +2009,27 @@ app.put('/api/auth/linkedin/profile', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Please provide a valid LinkedIn profile URL (https://www.linkedin.com/in/...).' });
       return;
     }
-    if (!user) { res.status(401).json({ error: 'Authentication required.' }); return; }
+    if (!user || !actor) { res.status(401).json({ error: 'Authentication required.' }); return; }
+
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_write', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'LINKEDIN_PROFILE_UPDATE_2FA_REQUIRED',
+        resourceType: 'linkedin_user',
+        resourceId: actor.actorId,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required to update personal contact information.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
+
     const phone = b.phone !== undefined ? String(b.phone).trim() : (user as any).phone;
     if (phone && !isValidPhone(phone)) {
       res.status(400).json({ error: 'Please provide a valid optional phone number.' });
@@ -1576,6 +2051,15 @@ app.put('/api/auth/linkedin/profile', async (req: Request, res: Response) => {
       .where(eq(linkedinUsers.linkedinSub, (user as any).linkedinSub))
       .returning();
 
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'LINKEDIN_PROFILE_UPDATED',
+      resourceType: 'linkedin_user',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+    });
+
     res.json({ user: updated[0] });
   } catch (error) {
     console.error('Update LinkedIn profile failed:', error);
@@ -1593,21 +2077,433 @@ app.post('/api/auth/linkedin/logout', async (req: Request, res: Response) => {
 });
 
 // ==========================================
+// TWO-FACTOR AUTHENTICATION (TOTP) API
+// ==========================================
+app.get('/api/auth/2fa/status', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const rows = await db
+      .select()
+      .from(userTwoFactor)
+      .where(eq(userTwoFactor.actorId, actor.actorId))
+      .limit(1);
+
+    const enrolled = rows.length > 0 && Boolean(rows[0].isEnabled);
+    const check = enrolled
+      ? await validate2FARequest(req, actor, ['sensitive_read', 'sensitive_write', 'admin_action', 'document_download'])
+      : { ok: false };
+
+    res.json({
+      enrolled,
+      verified: Boolean(check.ok),
+      actorRole: actor.role,
+    });
+  } catch (error) {
+    console.error('2FA status check failed:', error);
+    res.status(500).json({ error: 'Unable to check 2FA status.' });
+  }
+});
+
+app.post('/api/auth/2fa/enroll', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const existing = await db
+      .select()
+      .from(userTwoFactor)
+      .where(eq(userTwoFactor.actorId, actor.actorId))
+      .limit(1);
+
+    if (existing.length > 0 && existing[0].isEnabled) {
+      res.status(409).json({ error: 'Two-factor authentication is already enabled for this account.' });
+      return;
+    }
+
+    const secret = generateTotpSecret();
+    const encryptedSecret = encryptSecret(secret);
+    const otpauthUri = buildOtpAuthUri(actor.email || actor.fullName || actor.actorId, secret, 'IdeaBridge');
+
+    if (existing.length > 0) {
+      await db
+        .update(userTwoFactor)
+        .set({
+          actorEmail: actor.email,
+          totpSecretEncrypted: encryptedSecret,
+          isEnabled: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(userTwoFactor.actorId, actor.actorId));
+    } else {
+      await db.insert(userTwoFactor).values({
+        actorId: actor.actorId,
+        actorEmail: actor.email,
+        totpSecretEncrypted: encryptedSecret,
+        recoveryCodesHash: [],
+        isEnabled: false,
+      });
+    }
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: '2FA_ENROLL_STARTED',
+      resourceType: 'user_two_factor',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+    });
+
+    res.json({
+      secret,
+      otpauthUri,
+      issuer: 'IdeaBridge',
+      account: actor.email || actor.fullName || actor.actorId,
+    });
+  } catch (error) {
+    console.error('2FA enroll failed:', error);
+    res.status(500).json({ error: 'Unable to initialize 2FA enrollment.' });
+  }
+});
+
+app.post('/api/auth/2fa/confirm', requireAuth, async (req: AuthRequest, res: Response) => {
+  const actor = req.actor!;
+  if (!checkRateLimit(`2fa-confirm:${actor.actorId}`, 10, 60_000)) {
+    res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+    return;
+  }
+
+  try {
+    const code = String(req.body?.code ?? '').trim();
+    const rows = await db
+      .select()
+      .from(userTwoFactor)
+      .where(eq(userTwoFactor.actorId, actor.actorId))
+      .limit(1);
+
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'No pending 2FA enrollment found. Start enrollment first.' });
+      return;
+    }
+
+    const secret = decryptSecret(rows[0].totpSecretEncrypted);
+    const check = verifyTotpCode(secret, code, rows[0].lastUsedStep);
+    if (!check.valid) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: '2FA_CONFIRM_FAILED',
+        resourceType: 'user_two_factor',
+        resourceId: actor.actorId,
+        status: 'FAILED',
+        reason: 'Invalid TOTP code during enrollment',
+      });
+      res.status(400).json({ error: 'Invalid authenticator code. Please check your TOTP app and try again.' });
+      return;
+    }
+
+    const recovery = generateRecoveryCodes(8);
+    await db
+      .update(userTwoFactor)
+      .set({
+        isEnabled: true,
+        recoveryCodesHash: recovery.hashes,
+        lastUsedStep: check.matchedStep ?? null,
+        verifiedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(userTwoFactor.actorId, actor.actorId));
+
+    const scope = actor.isAdmin ? 'admin_action' : 'sensitive_write';
+    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '';
+    const issued = await issue2FAVerificationToken({
+      actorId: actor.actorId,
+      scope,
+      ipAddress: ip,
+      ttlMs: 5 * 60_000,
+    });
+
+    res.cookie(TWO_FA_COOKIE_NAME, issued.token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 5 * 60_000,
+    });
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: '2FA_ENABLED',
+      resourceType: 'user_two_factor',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+    });
+
+    res.json({
+      verified: true,
+      enrolled: true,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      scope,
+      recoveryCodes: recovery.plaintext,
+    });
+  } catch (error) {
+    console.error('2FA confirm failed:', error);
+    res.status(500).json({ error: 'Unable to confirm 2FA enrollment.' });
+  }
+});
+
+app.post('/api/auth/2fa/verify', requireAuth, async (req: AuthRequest, res: Response) => {
+  const actor = req.actor!;
+  if (!checkRateLimit(`2fa-verify:${actor.actorId}`, 10, 60_000)) {
+    res.status(429).json({ error: 'Too many 2FA attempts. Please wait a minute.' });
+    return;
+  }
+
+  try {
+    const code = String(req.body?.code ?? '').trim();
+    const recoveryCode = String(req.body?.recoveryCode ?? '').trim().toUpperCase();
+    const requestedScope = String(req.body?.scope ?? (actor.isAdmin ? 'admin_action' : 'sensitive_write')).trim();
+    const allowedScopes = ['sensitive_read', 'sensitive_write', 'document_download', 'admin_action'];
+    let scope = allowedScopes.includes(requestedScope) ? requestedScope : 'sensitive_read';
+    if (scope === 'admin_action' && !actor.isAdmin) {
+      scope = 'sensitive_write';
+    }
+
+    const rows = await db
+      .select()
+      .from(userTwoFactor)
+      .where(eq(userTwoFactor.actorId, actor.actorId))
+      .limit(1);
+
+    if (rows.length === 0 || !rows[0].isEnabled) {
+      res.status(400).json({
+        error: '2FA is not enrolled for this account.',
+        code: '2FA_ENROLL_REQUIRED',
+      });
+      return;
+    }
+
+    let verified = false;
+    let matchedStep: number | undefined;
+
+    if (recoveryCode) {
+      const hash = sha256Hex(recoveryCode);
+      const hashes = Array.isArray(rows[0].recoveryCodesHash) ? rows[0].recoveryCodesHash : [];
+      if (hashes.includes(hash)) {
+        verified = true;
+        const remaining = hashes.filter((h) => h !== hash);
+        await db
+          .update(userTwoFactor)
+          .set({ recoveryCodesHash: remaining, verifiedAt: new Date(), updatedAt: new Date() })
+          .where(eq(userTwoFactor.actorId, actor.actorId));
+      }
+    } else {
+      const secret = decryptSecret(rows[0].totpSecretEncrypted);
+      const check = verifyTotpCode(secret, code, rows[0].lastUsedStep);
+      verified = check.valid;
+      matchedStep = check.matchedStep;
+      if (verified) {
+        await db
+          .update(userTwoFactor)
+          .set({ lastUsedStep: matchedStep ?? null, verifiedAt: new Date(), updatedAt: new Date() })
+          .where(eq(userTwoFactor.actorId, actor.actorId));
+      }
+    }
+
+    if (!verified) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: '2FA_VERIFY_FAILED',
+        resourceType: 'user_two_factor',
+        resourceId: actor.actorId,
+        status: 'FAILED',
+        reason: 'Invalid TOTP or recovery code',
+      });
+      res.status(401).json({ error: 'Invalid authenticator code.' });
+      return;
+    }
+
+    const ttlMs = scope === 'admin_action' || scope === 'sensitive_write' ? 3 * 60_000 : 5 * 60_000;
+    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '';
+    const issued = await issue2FAVerificationToken({
+      actorId: actor.actorId,
+      scope,
+      ipAddress: ip,
+      ttlMs,
+    });
+
+    res.cookie(TWO_FA_COOKIE_NAME, issued.token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: ttlMs,
+    });
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: '2FA_VERIFY_SUCCESS',
+      resourceType: 'user_two_factor',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+      metadata: { scope, method: recoveryCode ? 'recovery_code' : 'totp' },
+    });
+
+    res.json({
+      verified: true,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      scope,
+    });
+  } catch (error) {
+    console.error('2FA verify failed:', error);
+    res.status(500).json({ error: 'Unable to verify 2FA code.' });
+  }
+});
+
+
+app.post('/api/auth/2fa/email/send', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureEmailOtpTable();
+    const actor = (req as any).actor || await getAuthenticatedActor(req);
+    if (!actor) { res.status(401).json({ error: 'Authentication required.' }); return; }
+    const lockKey = 'email-otp-send:' + actor.actorId;
+    const lock = checkOtpLockout(lockKey, 5, 10 * 60_000);
+    if (!lock.ok) { res.status(429).json({ error: 'Too many OTP requests. Please wait and try again.' }); return; }
+    if (!checkRateLimit('2fa-email-send:' + actor.actorId, 3, 10 * 60_000)) {
+      res.status(429).json({ error: 'Too many OTP requests. Please wait before requesting another code.' }); return;
+    }
+    const to = String(actor.email || '').trim().toLowerCase();
+    if (!to) { res.status(400).json({ error: 'No email address is available for this account.' }); return; }
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const codeHash = sha256Hex(code + ':' + actor.actorId);
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
+    const pool = createPool();
+    await pool.query('INSERT INTO email_otp_challenges (actor_id, email, code_hash, expires_at) VALUES ($1,$2,$3,$4)', [actor.actorId, to, codeHash, expiresAt]);
+
+    const sent = await deliverEmail({
+      to,
+      subject: 'IDEA BRIDGE admin verification code',
+      text: `Your IDEA BRIDGE verification code is: ${code}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.`,
+    });
+    if (!sent.ok) {
+      recordOtpFailure(lockKey);
+      await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_SEND_FAILED', status: 'FAILED', reason: sent.error || 'email send failed' });
+      res.status(500).json({ error: 'Unable to send email OTP. Please check mail configuration.' }); return;
+    }
+    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_SENT', status: 'SUCCESS', metadata: { email: to.replace(/(^.).*(@.*$)/, '$1***$2') } });
+    res.json({ ok: true, message: 'Verification code sent to your email.', expiresAt });
+  } catch (error) {
+    console.error('Email OTP send failed:', error);
+    res.status(500).json({ error: 'Unable to send email OTP.' });
+  }
+});
+
+app.post('/api/auth/2fa/email/verify', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureEmailOtpTable();
+    const actor = (req as any).actor || await getAuthenticatedActor(req);
+    if (!actor) { res.status(401).json({ error: 'Authentication required.' }); return; }
+    const lockKey = 'email-otp-verify:' + actor.actorId;
+    const lock = checkOtpLockout(lockKey, 8, 15 * 60_000);
+    if (!lock.ok) { res.status(429).json({ error: 'Too many failed attempts. Temporarily locked. Please try later.' }); return; }
+    if (!checkRateLimit('2fa-email-verify:' + actor.actorId, 10, 10 * 60_000)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait and try again.' }); return;
+    }
+    const code = String((req.body as any)?.code || '').trim();
+    if (!/^[0-9]{6}$/.test(code)) { res.status(400).json({ error: 'Enter a valid 6-digit code.' }); return; }
+    const codeHash = sha256Hex(code + ':' + actor.actorId);
+    const pool = createPool();
+    const r = await pool.query(
+      `SELECT id, code_hash, expires_at, consumed_at, attempt_count FROM email_otp_challenges
+       WHERE actor_id=$1 AND consumed_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+      [actor.actorId]
+    );
+    const row = r.rows?.[0];
+    if (!row) { recordOtpFailure(lockKey); res.status(400).json({ error: 'No active email OTP request found. Request a new code.' }); return; }
+    if (new Date(row.expires_at).getTime() < Date.now()) { recordOtpFailure(lockKey); res.status(400).json({ error: 'Email OTP expired. Request a new code.' }); return; }
+    if (Number(row.attempt_count || 0) >= 5) { recordOtpFailure(lockKey); res.status(429).json({ error: 'Too many invalid attempts for this code. Request a new code.' }); return; }
+
+    await pool.query('UPDATE email_otp_challenges SET attempt_count = attempt_count + 1 WHERE id=$1', [row.id]);
+    if (String(row.code_hash) !== codeHash) {
+      recordOtpFailure(lockKey);
+      await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_VERIFY_FAILED', status: 'FAILED', reason: 'Invalid code' });
+      res.status(400).json({ error: 'Invalid email OTP code.' }); return;
+    }
+
+    await pool.query('UPDATE email_otp_challenges SET consumed_at=NOW() WHERE id=$1', [row.id]);
+    clearOtpFailures(lockKey);
+
+    const requestedScope = String((req.body as any)?.scope ?? (actor.isAdmin ? 'admin_action' : 'sensitive_write')).trim();
+    const allowedScopes = ['sensitive_read', 'sensitive_write', 'document_download', 'admin_action'];
+    let scope = allowedScopes.includes(requestedScope) ? requestedScope : 'sensitive_read';
+    if (scope === 'admin_action' && !actor.isAdmin) scope = 'sensitive_write';
+    const ttlMs = scope === 'admin_action' || scope === 'sensitive_write' ? 3 * 60_000 : 5 * 60_000;
+    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '';
+    const issued = await issue2FAVerificationToken({ actorId: actor.actorId, scope, ipAddress: ip, ttlMs });
+    res.cookie(TWO_FA_COOKIE_NAME, issued.token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: ttlMs });
+    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_VERIFY_SUCCESS', status: 'SUCCESS', metadata: { scope } });
+    res.json({ verified: true, token: issued.token, expiresAt: issued.expiresAt, scope, method: 'email_otp' });
+  } catch (error) {
+    console.error('Email OTP verify failed:', error);
+    res.status(500).json({ error: 'Unable to verify email OTP.' });
+  }
+});
+app.post('/api/auth/2fa/revoke', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const rawToken =
+      String(req.headers['x-2fa-token'] || '').trim() ||
+      (typeof req.cookies?.[TWO_FA_COOKIE_NAME] === 'string' ? req.cookies[TWO_FA_COOKIE_NAME].trim() : '');
+    if (rawToken) {
+      await db
+        .update(twoFactorVerifications)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(twoFactorVerifications.tokenHash, sha256Hex(rawToken)), eq(twoFactorVerifications.actorId, actor.actorId)));
+    }
+    res.clearCookie(TWO_FA_COOKIE_NAME, { path: '/' });
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'Unable to revoke 2FA session.' });
+  }
+});
+
+// ==========================================
 // PUBLIC API ROUTES
 // ==========================================
 
 app.get('/api/health', async (_req: Request, res: Response) => {
-  let dbStatus = 'disconnected';
+  const env = {
+    DATABASE_URL: Boolean(process.env['DATABASE_URL']),
+    SUPABASE_URL: Boolean(process.env['SUPABASE_URL']),
+    SUPABASE_SERVICE_ROLE_KEY: Boolean(process.env['SUPABASE_SERVICE_ROLE_KEY'] || process.env['SUPABASE_SERVICE_KEY']),
+    SESSION_SECRET: Boolean(process.env['SESSION_SECRET']),
+  };
+  let dbStatus: 'connected' | 'not_configured' | 'error' = 'not_configured';
+  let dbError: string | undefined;
   try {
-    // Minimal health check - just verify the database client exists
-    // Avoid complex queries that can crash serverless cold starts
-    if (db) {
-      dbStatus = 'available';
+    if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) {
+      dbStatus = 'not_configured';
+    } else {
+      const pool = createPool();
+      await pool.query('SELECT 1');
+      dbStatus = 'connected';
     }
   } catch (err) {
     dbStatus = 'error';
+    dbError = err instanceof Error ? err.message : String(err);
+    console.error('Health DB check failed:', err);
   }
-  res.json({ status: 'ok', database: dbStatus, timestamp: new Date().toISOString() });
+  res.json({
+    status: dbStatus === 'connected' ? 'ok' : 'degraded',
+    database: dbStatus,
+    databaseError: dbStatus === 'error' ? dbError : undefined,
+    env,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.post('/api/visit', async (req: Request, res: Response) => {
@@ -1991,12 +2887,14 @@ app.delete('/api/videos/:id', async (req: Request, res: Response) => {
 // Get all orders for logged-in user
 app.get('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
-    const orders = await db
+    const actor = req.actor!;
+    const allOrders = await db
       .select()
       .from(customerOrders)
-      .where(eq(customerOrders.linkedinSub as any, (user as any).linkedinSub))
       .orderBy(desc(customerOrders.createdAt));
+    const orders = allOrders.filter((o) =>
+      actorOwnsRecord(actor, [o.linkedinSub], [o.normalizedEmail]),
+    );
     res.json({ orders });
   } catch (error) {
     console.error('Fetch orders failed:', error);
@@ -2007,20 +2905,21 @@ app.get('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => {
 // Create new order
 app.post('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
+    const actor = req.actor!;
     const b = req.body ?? {};
-    const serviceCategory = String(b.serviceCategory ?? '').trim() || 'Website Development';
+    const serviceCategory = String(b.serviceCategory ?? b.service ?? '').trim() || 'Website Development';
     const priceInr = Number(b.priceInr) || 0;
     const isFreeOrder = Boolean(b.isFreeOrder);
-    
     const inquiryCode = `ORD-${Date.now().toString(36).toUpperCase().slice(0, 6)}`;
-    
+
     const insertedRows = await db
-      .insert(customerOrders).values({
-        linkedinSub: (user as any).linkedinSub,
-        normalizedLinkedinUrl: (user as any).linkedinProfileUrl,
-        normalizedEmail: (user as any).email?.toLowerCase() || '',
-        normalizedPhone: (user as any).phone || '',
+      .insert(customerOrders)
+      .values({
+        inquiryCode,
+        linkedinSub: actor.actorId,
+        normalizedLinkedinUrl: (actor.linkedinUser as any)?.linkedinProfileUrl || '',
+        normalizedEmail: actor.email || '',
+        normalizedPhone: (actor.linkedinUser as any)?.phone || '',
         serviceCategory,
         orderNumber: 1,
         isFreeOrder,
@@ -2041,20 +2940,36 @@ app.post('/api/orders', requireAuth, async (req: AuthRequest, res: Response) => 
 // Get single order by ID
 app.get('/api/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const user = req.user!;
-    const order = await db
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const actor = req.actor!;
+    const rows = await db
       .select()
       .from(customerOrders)
-      .where(and(eq(customerOrders.id, Number(id)), eq(customerOrders.linkedinSub as any, (user as any).linkedinSub)))
+      .where(eq(customerOrders.id, numId))
       .limit(1);
-    
-    if (order.length === 0) {
+
+    if (rows.length === 0) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    
-    res.json({ order: order[0] });
+    if (!actorOwnsRecord(actor, [rows[0].linkedinSub], [rows[0].normalizedEmail])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'ORDER_IDOR_DENIED',
+        resourceType: 'customer_order',
+        resourceId: numId,
+        status: 'DENIED',
+      });
+      res.status(403).json({ error: 'Forbidden: You can only view your own orders.' });
+      return;
+    }
+
+    res.json({ order: rows[0] });
   } catch (error) {
     console.error('Fetch order failed:', error);
     res.status(500).json({ error: 'Unable to load order.' });
@@ -2064,36 +2979,44 @@ app.get('/api/orders/:id', requireAuth, async (req: AuthRequest, res: Response) 
 // Update order status
 app.put('/api/orders/:id/status', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const user = req.user!;
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid order ID.' });
+      return;
+    }
+    const actor = req.actor!;
     const b = req.body ?? {};
     const newStatus: 'Active' | 'Completed' | 'Cancelled' = String(b.status ?? 'Active').trim() as any;
-    
-    // Check ownership or admin
+
     const existing = await db
       .select()
       .from(customerOrders)
-      .where(eq(customerOrders.id, Number(id)))
+      .where(eq(customerOrders.id, numId))
       .limit(1);
-    
+
     if (existing.length === 0) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    
-    const isOwner = existing[0].linkedinSub === (user as any).linkedinSub;
-    const isAdmin = user.role === 'admin';
-    
-    if (!isOwner && !isAdmin) {
+
+    if (!actorOwnsRecord(actor, [existing[0].linkedinSub], [existing[0].normalizedEmail])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'ORDER_UPDATE_IDOR_DENIED',
+        resourceType: 'customer_order',
+        resourceId: numId,
+        status: 'DENIED',
+      });
       res.status(403).json({ error: 'Unauthorized.' });
       return;
     }
-    
+
     await db
       .update(customerOrders)
       .set({ status: newStatus, updatedAt: new Date() } as any)
-      .where(eq(customerOrders.id, Number(id)));
-    
+      .where(eq(customerOrders.id, numId));
+
     res.json({ success: true });
   } catch (error) {
     console.error('Update order status failed:', error);
@@ -2106,12 +3029,12 @@ app.put('/api/orders/:id/status', requireAuth, async (req: AuthRequest, res: Res
 // Get all projects for logged-in user
 app.get('/api/projects', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
-    const projects = await db
+    const actor = req.actor!;
+    const allProjects = await db
       .select()
       .from(customerProjects)
-      .where(eq((customerProjects as any).linkedinSub, (user as any).linkedinSub))
       .orderBy(desc(customerProjects.createdAt));
+    const projects = allProjects.filter((p) => actorOwnsRecord(actor, [p.linkedinSub]));
     res.json({ projects });
   } catch (error) {
     console.error('Fetch projects failed:', error);
@@ -2122,20 +3045,20 @@ app.get('/api/projects', requireAuth, async (req: AuthRequest, res: Response) =>
 // Create new project
 app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
+    const actor = req.actor!;
     const b = req.body ?? {};
     const title = String(b.title ?? '').trim();
     const category = String(b.category ?? 'Web Application').trim();
-    
+
     if (!title) {
       res.status(400).json({ error: 'Project title is required.' });
       return;
     }
-    
+
     const insertedProjectRows = await db
       .insert(customerProjects)
       .values({
-        linkedinSub: (user as any).linkedinSub,
+        linkedinSub: actor.actorId,
         title,
         category,
         status: 'Pending',
@@ -2145,7 +3068,7 @@ app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) =
       .returning();
     const inserted: any = (insertedProjectRows as any)[0];
 
-    notifyFounderSafe({ eventType:'project_created', title:'New customer project created', summary: ((user as any).fullName || (user as any).email || 'Customer') + ' created project: ' + title, actorName: (user as any).fullName || 'Customer', actorEmail: (user as any).email, details:['Project ID: '+inserted.id,'Title: '+title,'Category: '+category], dashboardPath:'/admin', dedupeKey:'project-created:'+inserted.id });
+    notifyFounderSafe({ eventType:'project_created', title:'New customer project created', summary: (actor.fullName || actor.email || 'Customer') + ' created project: ' + title, actorName: actor.fullName || 'Customer', actorEmail: actor.email, details:['Project ID: '+inserted.id,'Title: '+title,'Category: '+category], dashboardPath:'/admin', dedupeKey:'project-created:'+inserted.id });
     res.json({ project: inserted });
   } catch (error) {
     console.error('Create project failed:', error);
@@ -2156,37 +3079,46 @@ app.post('/api/projects', requireAuth, async (req: AuthRequest, res: Response) =
 // Update project progress
 app.put('/api/projects/:id/progress', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const user = req.user!;
+    const numId = Number(req.params.id);
+    if (!Number.isInteger(numId) || numId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+    const actor = req.actor!;
     const b = req.body ?? {};
     const progress = Math.min(100, Math.max(0, Number(b.progress) || 0));
     const milestone = String(b.milestone ?? '').trim() || undefined;
-    
-    // Check ownership
+
     const existing = await db
       .select()
       .from(customerProjects)
-      .where(eq(customerProjects.id, Number(id)))
+      .where(eq(customerProjects.id, numId))
       .limit(1);
-    
+
     if (existing.length === 0) {
       res.status(404).json({ error: 'Project not found.' });
       return;
     }
-    
-    const isOwner = existing[0].linkedinSub === (user as any).linkedinSub;
-    
-    if (!isOwner) {
+
+    if (!actorOwnsRecord(actor, [existing[0].linkedinSub])) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'PROJECT_PROGRESS_IDOR_DENIED',
+        resourceType: 'customer_project',
+        resourceId: numId,
+        status: 'DENIED',
+      });
       res.status(403).json({ error: 'Unauthorized. Only the project owner can update progress.' });
       return;
     }
-    
+
     await db
       .update(customerProjects)
       .set({ progress, milestone, updatedAt: new Date() })
-      .where(eq(customerProjects.id, Number(id)));
-    
-    notifyFounderSafe({ eventType:'project_progress', title:'Project progress updated', summary: 'Project #' + id + ' progress updated to ' + progress + '%', actorName: (user as any).fullName || 'Customer', actorEmail: (user as any).email, details:['Project ID: '+id,'Progress: '+progress+'%','Milestone: '+(milestone||'N/A')], dashboardPath:'/admin', dedupeKey:'project-progress:'+id+':'+progress+':'+(milestone||'') });
+      .where(eq(customerProjects.id, numId));
+
+    notifyFounderSafe({ eventType:'project_progress', title:'Project progress updated', summary: 'Project #' + numId + ' progress updated to ' + progress + '%', actorName: actor.fullName || 'Customer', actorEmail: actor.email, details:['Project ID: '+numId,'Progress: '+progress+'%','Milestone: '+(milestone||'N/A')], dashboardPath:'/admin', dedupeKey:'project-progress:'+numId+':'+progress+':'+(milestone||'') });
     res.json({ success: true });
   } catch (error) {
     console.error('Update project progress failed:', error);
@@ -2199,12 +3131,12 @@ app.put('/api/projects/:id/progress', requireAuth, async (req: AuthRequest, res:
 // Get notifications for logged-in user
 app.get('/api/notifications', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
-    const notifications = await db
+    const actor = req.actor!;
+    const allNotifs = await db
       .select()
       .from(customerNotifications)
-      .where(eq(customerNotifications.linkedinSub as any, (user as any).linkedinSub))
       .orderBy(desc(customerNotifications.createdAt));
+    const notifications = allNotifs.filter((n) => actorOwnsRecord(actor, [n.linkedinSub]));
     res.json({ notifications, unreadCount: notifications.filter((n: any) => !n.read).length });
   } catch (error) {
     console.error('Fetch notifications failed:', error);
@@ -2215,14 +3147,22 @@ app.get('/api/notifications', requireAuth, async (req: AuthRequest, res: Respons
 // Mark notification as read
 app.put('/api/notifications/:id/read', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
-    const user = req.user!;
-    
+    const numId = Number(req.params.id);
+    const actor = req.actor!;
+    const existing = await db
+      .select()
+      .from(customerNotifications)
+      .where(eq(customerNotifications.id, numId))
+      .limit(1);
+    if (existing.length > 0 && !actorOwnsRecord(actor, [existing[0].linkedinSub])) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
     await db
       .update(customerNotifications)
       .set({ read: true })
-      .where(and(eq(customerNotifications.id, Number(id)), eq(customerNotifications.linkedinSub as any, (user as any).linkedinSub)));
-    
+      .where(eq(customerNotifications.id, numId));
+
     res.json({ success: true });
   } catch (error) {
     console.error('Mark notification read failed:', error);
@@ -2233,11 +3173,14 @@ app.put('/api/notifications/:id/read', requireAuth, async (req: AuthRequest, res
 // Mark all notifications as read
 app.put('/api/notifications/read-all', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = req.user!;
-    await db
-      .update(customerNotifications)
-      .set({ read: true } as any)
-      .where(eq(customerNotifications.linkedinSub as any, (user as any).linkedinSub));
+    const actor = req.actor!;
+    const ids = [actor.actorId, actor.uid, actor.linkedinSub].filter(Boolean);
+    if (ids.length > 0) {
+      await db
+        .update(customerNotifications)
+        .set({ read: true } as any)
+        .where(inArray(customerNotifications.linkedinSub as any, ids));
+    }
     res.json({ success: true });
   } catch (error) {
     console.error('Mark all notifications read failed:', error);
@@ -2358,6 +3301,11 @@ app.post('/api/announcements', async (req: Request, res: Response) => {
   const isAdmin = await isFirebaseAdminRequest(req);
   const user = await getLinkedInUserFromRequest(req);
 
+  if (!isAdmin && !user) {
+    await writeAuditLog({ req, action: 'ANNOUNCEMENT_CREATE_DENIED', status: 'DENIED', reason: 'Unauthenticated' });
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
   if (!isAdmin && !isAllowedRequestOrigin(req)) {
     res.status(403).json({ error: 'Invalid request origin.' });
     return;
@@ -2587,6 +3535,10 @@ app.put('/api/community/posts/:id', async (req: Request, res: Response) => {
     return;
   }
   const user = await getLinkedInUserFromRequest(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
 
   const id = Number(req.params.id);
   try {
@@ -2803,19 +3755,55 @@ app.post('/api/community/posts/:id/share', async (req: Request, res: Response) =
 // ==========================================
 // STUDENT DASHBOARD API
 // ==========================================
+function maskEmail(email: string): string {
+  const [local, domain] = String(email || '').split('@');
+  if (!local || !domain) return '';
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+
 app.get('/api/student-profile', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = await getLinkedInUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
+    const actor = req.actor!;
+    const rows = await db
+      .select()
+      .from(studentProfiles)
+      .where(eq(studentProfiles.actorId, actor.actorId))
+      .limit(1);
+
+    const stored = rows[0];
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_read', 'sensitive_write', 'admin_action']);
+
+    const profileData = {
+      fullName: stored?.fullName || actor.fullName || '',
+      email: twoFa.ok ? (stored?.email || actor.email || '') : maskEmail(stored?.email || actor.email || ''),
+      phone: twoFa.ok ? (stored?.phone || (actor.linkedinUser as any)?.phone || '') : '',
+      collegeName: twoFa.ok ? (stored?.collegeName || '') : '',
+      department: stored?.department || '',
+      graduationYear: stored?.graduationYear || '',
+      skills: stored?.skills || [],
+      achievements: stored?.achievements || [],
+      githubUrl: stored?.githubUrl || '',
+      linkedinUrl: stored?.linkedinUrl || (actor.linkedinUser as any)?.linkedinProfileUrl || '',
+      portfolioUrl: stored?.portfolioUrl || '',
+      avatarUrl: stored?.avatarUrl || (actor.linkedinUser as any)?.avatarUrl || actor.profile?.avatarUrl || '',
+      twoFactorVerified: twoFa.ok,
+      twoFactorEnrolled: Boolean(twoFa.enrolled),
+    };
+
+    if (twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'STUDENT_PROFILE_PRIVATE_READ',
+        resourceType: 'student_profile',
+        resourceId: actor.actorId,
+        status: 'SUCCESS',
+      });
     }
+
     res.json({
-      linkedinSub: (user as any).linkedinSub,
-      email: (user as any).email,
-      fullName: user.fullName,
-      headline: (user as any).headline,
-      avatarUrl: user.avatarUrl,
+      profile: profileData,
+      ...profileData,
     });
   } catch (error) {
     console.error('Student profile fetch error:', error);
@@ -2823,13 +3811,145 @@ app.get('/api/student-profile', requireAuth, async (req: AuthRequest, res: Respo
   }
 });
 
-app.get('/api/student-opportunities', requireAuth, async (req: AuthRequest, res: Response) => {
+app.get('/api/student-profile/private', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const user = await getLinkedInUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ error: 'Authentication required.' });
+    const actor = req.actor!;
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_read', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'STUDENT_PROFILE_2FA_REQUIRED',
+        resourceType: 'student_profile',
+        resourceId: actor.actorId,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required to view protected contact details.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
       return;
     }
+
+    const rows = await db
+      .select()
+      .from(studentProfiles)
+      .where(eq(studentProfiles.actorId, actor.actorId))
+      .limit(1);
+    const stored = rows[0];
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'STUDENT_PROFILE_PRIVATE_READ',
+      resourceType: 'student_profile',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+    });
+
+    res.json({
+      profile: {
+        fullName: stored?.fullName || actor.fullName || '',
+        email: stored?.email || actor.email || '',
+        phone: stored?.phone || (actor.linkedinUser as any)?.phone || '',
+        collegeName: stored?.collegeName || '',
+        department: stored?.department || '',
+        graduationYear: stored?.graduationYear || '',
+        skills: stored?.skills || [],
+        achievements: stored?.achievements || [],
+        githubUrl: stored?.githubUrl || '',
+        linkedinUrl: stored?.linkedinUrl || (actor.linkedinUser as any)?.linkedinProfileUrl || '',
+        portfolioUrl: stored?.portfolioUrl || '',
+        avatarUrl: stored?.avatarUrl || (actor.linkedinUser as any)?.avatarUrl || actor.profile?.avatarUrl || '',
+      },
+    });
+  } catch (error) {
+    console.error('Private student profile fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch private student profile.' });
+  }
+});
+
+app.put('/api/student-profile', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actor = req.actor!;
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_write', 'admin_action']);
+    if (!twoFa.ok) {
+      await writeAuditLog({
+        req,
+        actor,
+        action: 'STUDENT_PROFILE_UPDATE_2FA_REQUIRED',
+        resourceType: 'student_profile',
+        resourceId: actor.actorId,
+        status: 'DENIED',
+        reason: twoFa.reason || '2FA required',
+      });
+      res.status(403).json({
+        error: twoFa.reason || 'Two-factor authentication verification required to update personal information.',
+        code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+        enrolled: Boolean(twoFa.enrolled),
+      });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const existing = await db
+      .select()
+      .from(studentProfiles)
+      .where(eq(studentProfiles.actorId, actor.actorId))
+      .limit(1);
+
+    const nextEmail = b.email !== undefined ? String(b.email).trim().slice(0, 160) : (existing[0]?.email || actor.email || '');
+    if (nextEmail && !isValidEmail(nextEmail)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    const nextPhone = b.phone !== undefined ? String(b.phone).trim().slice(0, 40) : (existing[0]?.phone || '');
+    if (nextPhone && !isValidPhone(nextPhone)) {
+      res.status(400).json({ error: 'Please provide a valid phone number.' });
+      return;
+    }
+
+    const values = {
+      actorId: actor.actorId,
+      fullName: String(b.fullName ?? existing[0]?.fullName ?? actor.fullName ?? '').trim().slice(0, 120),
+      email: nextEmail,
+      phone: nextPhone,
+      collegeName: String(b.collegeName ?? existing[0]?.collegeName ?? '').trim().slice(0, 160),
+      department: String(b.department ?? existing[0]?.department ?? '').trim().slice(0, 120),
+      graduationYear: String(b.graduationYear ?? existing[0]?.graduationYear ?? '').trim().slice(0, 20),
+      skills: Array.isArray(b.skills) ? b.skills.slice(0, 30).map((s: unknown) => String(s).trim().slice(0, 60)).filter(Boolean) : (existing[0]?.skills || []),
+      achievements: Array.isArray(b.achievements) ? b.achievements.slice(0, 30).map((s: unknown) => String(s).trim().slice(0, 160)).filter(Boolean) : (existing[0]?.achievements || []),
+      githubUrl: b.githubUrl !== undefined ? sanitizeHttpUrl(b.githubUrl) : (existing[0]?.githubUrl || ''),
+      linkedinUrl: b.linkedinUrl !== undefined ? (sanitizeLinkedInProfileUrl(b.linkedinUrl) || sanitizeHttpUrl(b.linkedinUrl)) : (existing[0]?.linkedinUrl || ''),
+      portfolioUrl: b.portfolioUrl !== undefined ? sanitizeHttpUrl(b.portfolioUrl) : (existing[0]?.portfolioUrl || ''),
+      avatarUrl: b.avatarUrl !== undefined ? sanitizeImageInput(b.avatarUrl) : (existing[0]?.avatarUrl || ''),
+      updatedAt: new Date(),
+    };
+
+    const saved = existing.length > 0
+      ? await db.update(studentProfiles).set(values).where(eq(studentProfiles.actorId, actor.actorId)).returning()
+      : await db.insert(studentProfiles).values(values).returning();
+
+    await writeAuditLog({
+      req,
+      actor,
+      action: 'STUDENT_PROFILE_UPDATED',
+      resourceType: 'student_profile',
+      resourceId: actor.actorId,
+      status: 'SUCCESS',
+    });
+
+    res.json({ profile: saved[0] });
+  } catch (error) {
+    console.error('Student profile update error:', error);
+    res.status(500).json({ error: 'Unable to update student profile.' });
+  }
+});
+
+app.get('/api/student-opportunities', requireAuth, async (_req: AuthRequest, res: Response) => {
+  try {
     const studentOpportunities = await db
       .select()
       .from(opportunities)
@@ -2845,29 +3965,34 @@ app.get('/api/student-opportunities', requireAuth, async (req: AuthRequest, res:
 app.get('/api/student-projects', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     await ensureShowcaseSchema().catch(() => {});
-    const user = await getLinkedInUserFromRequest(req);
-    if (!user) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
-    const uid = String((user as any).linkedinSub || (user as any).sub || (user as any).uid || (user as any).id || '').trim();
-    const email = normalizeEmailForDuplicateCheck(String((user as any).email || ''));
+    const actor = req.actor!;
+    const twoFa = await validate2FARequest(req, actor, ['sensitive_read', 'sensitive_write', 'admin_action']);
     const rows = await db
       .select()
       .from(showcaseProjects)
       .orderBy(desc(showcaseProjects.createdAt));
-    const projects = (rows as any[]).filter((p) => {
-      const author = String(p.authorSub || p.creatorUserId || '').trim();
-      const ownerEmail = normalizeEmailForDuplicateCheck(String(p.contactEmail || ''));
-      return (uid && author === uid) || (!!email && ownerEmail === email);
-    }).map((p) => ({
-      ...p,
-      approvalStatus: normalizeShowcaseApprovalStatus(p.approvalStatus, p.moderationStatus),
-      projectImageUrl: p.projectImageUrl || (Array.isArray(p.screenshots) ? p.screenshots[0] : '') || '',
-      creatorProfileImageUrl: p.creatorProfileImageUrl || '',
-      rejectionReason: p.rejectionReason || '',
-    }));
-    res.json({ projects });
+    const owned = (rows as any[]).filter((p) =>
+      actorOwnsRecord(actor, [p.authorSub, p.creatorUserId], [p.contactEmail]),
+    );
+    const projects = owned.map((p) => {
+      if (twoFa.ok) {
+        return {
+          ...toPrivateShowcaseProject(p),
+          approvalStatus: normalizeShowcaseApprovalStatus(p.approvalStatus, p.moderationStatus),
+          projectImageUrl: p.projectImageUrl || (Array.isArray(p.screenshots) ? p.screenshots[0] : '') || '',
+          creatorProfileImageUrl: p.creatorProfileImageUrl || '',
+          rejectionReason: p.rejectionReason || '',
+        };
+      }
+      return {
+        ...toPublicShowcaseProject(p),
+        approvalStatus: normalizeShowcaseApprovalStatus(p.approvalStatus, p.moderationStatus),
+        moderationStatus: p.moderationStatus,
+        rejectionReason: p.rejectionReason || '',
+        requires2FAForPrivateDetails: true,
+      };
+    });
+    res.json({ projects, twoFactorVerified: twoFa.ok });
   } catch (error) {
     console.error('Student projects fetch error:', error);
     res.status(500).json({ error: 'Unable to fetch student projects.' });
@@ -2879,16 +4004,15 @@ app.get('/api/student-projects', requireAuth, async (req: AuthRequest, res: Resp
 // ==========================================
 app.get('/api/showcase', async (req: Request, res: Response) => {
   try {
-    await ensureBaselineSeed();
-    await ensureShowcaseSchema().catch(() => {});
+    // Do not block public showcase listing on seed/schema maintenance failures.
+    await ensureBaselineSeed().catch((e) => console.error('Showcase seed ensure failed (non-fatal):', e));
+    await ensureShowcaseSchema().catch((e) => console.error('Showcase schema ensure failed (non-fatal):', e));
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
     const conditions: any[] = [
-      or(
-        inArray(showcaseProjects.approvalStatus, ['APPROVED', 'PUBLISHED']),
-        inArray(showcaseProjects.moderationStatus, ['Approved', 'Published']),
-      ) as any,
+      showcasePublicWhereClause(),
+      inArray(showcaseProjects.visibility, ['public', 'featured']),
     ];
     if (category && category !== 'all') {
       conditions.push(eq(showcaseProjects.category, category));
@@ -2911,51 +4035,37 @@ app.get('/api/showcase', async (req: Request, res: Response) => {
       .where(and(...conditions))
       .orderBy(desc(showcaseProjects.createdAt));
 
-    const cleanShowcaseText = (v: string) => {
-      const s = String(v || '').trim();
-      if (/Terms\s*&\s*Conditions\s*Acceptance/i.test(s) && /Risk\s*&\s*Responsibility\s*Declaration/i.test(s)) return '';
-      return s;
-    };
-    // Never expose creator contactNumber publicly; hide contactEmail unless opted in and not anonymous.
-    const safeItems = rows.map((r: any) => {
-      const screenshots = Array.isArray(r.screenshots) ? r.screenshots : [];
-      const projectImageUrl = String(r.projectImageUrl || screenshots[0] || '').trim();
-      const approvalStatus = normalizeShowcaseApprovalStatus(r.approvalStatus, r.moderationStatus);
-      return {
-        id: r.id,
-        submissionCode: r.submissionCode || `SHW-${r.id}`,
-        slug: r.slug,
-        title: r.title,
-        category: r.category,
-        technologiesUsed: r.technologiesUsed,
-        displayName: r.isAnonymous ? 'Anonymous Builder' : r.displayName,
-        isAnonymous: r.isAnonymous,
-        institutionName: r.institutionName,
-        collegeName: r.collegeName || '',
-        contactEmail: !r.isAnonymous && r.showContactEmailPublicly ? r.contactEmail : '',
-        contactNumber: '', // never expose publicly
-        showContactEmailPublicly: r.showContactEmailPublicly,
-        linkedinUrl: r.isAnonymous ? '' : (r.linkedinUrl || ''),
-        githubUrl: r.githubUrl || '',
-        demoUrl: r.demoUrl || '',
-        summary: cleanShowcaseText(r.summary),
-        documentation: cleanShowcaseText(r.documentation),
-        documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
-        screenshots,
-        projectImageUrl,
-        creatorProfileImageUrl: r.isAnonymous ? '' : (r.creatorProfileImageUrl || ''),
-        visibility: r.visibility || 'public',
-        moderationStatus: r.moderationStatus,
-        approvalStatus,
-        publishedAt: r.publishedAt || r.updatedAt || r.createdAt,
-        createdAt: r.createdAt,
-      };
-    });
+    // Dedupe by id (defensive) and by natural key (title+email+creator) to prevent duplicate cards.
+    const seenIds = new Set<number>();
+    const seenNatural = new Set<string>();
+    const safeItems = rows
+      .filter(isApprovedPublicShowcase)
+      .filter((r: any) => {
+        const id = Number(r.id);
+        if (Number.isFinite(id)) {
+          if (seenIds.has(id)) return false;
+          seenIds.add(id);
+        }
+        const natural = [
+          String(r.title || '').trim().toLowerCase(),
+          normalizeEmailForDuplicateCheck(r.contactEmail || ''),
+          String(r.creatorUserId || r.authorSub || '').trim().toLowerCase(),
+        ].join('|');
+        if (natural !== '||' && seenNatural.has(natural)) return false;
+        if (natural !== '||') seenNatural.add(natural);
+        return true;
+      })
+      .map(toPublicShowcaseProject);
 
+    res.set('Cache-Control', 'no-store');
     res.json({ items: safeItems });
   } catch (error) {
     console.error('Showcase fetch failed:', error);
-    res.status(500).json({ error: 'Unable to load project showcase.' });
+    const message = error instanceof Error ? error.message : String(error || '');
+    const safe = /relation .* does not exist|column .* does not exist/i.test(message)
+      ? 'Project showcase is being initialized. Please refresh in a moment.'
+      : 'Unable to load project showcase.';
+    res.status(500).json({ error: safe });
   }
 });
 
@@ -2972,6 +4082,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
 
   try {
     await ensureShowcaseSchema();
+    const actor = await getAuthenticatedActor(req);
     const viewer = await getLinkedInUserFromRequest(req);
 
     const b = req.body ?? {};
@@ -2986,13 +4097,14 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
     const category = String(b.category ?? 'Web Application').trim();
     const technologiesUsed = String(b.technologiesUsed ?? '').trim();
     const isDraft = Boolean(b.isDraft);
-    const isAnonymous = false;
-    const displayName = String(b.displayName ?? '').trim() || (viewer as any)?.fullName || '';
+    const isAnonymous = Boolean(b.isAnonymous);
+    const displayName = String(b.displayName ?? '').trim() || (viewer as any)?.fullName || actor?.fullName || '';
     const institutionName = String(b.institutionName ?? '').trim();
     const collegeName = String(b.collegeName ?? '').trim();
-    const contactEmail = String(b.contactEmail ?? (viewer as any)?.email ?? '').trim();
+    const contactEmail = String(b.contactEmail ?? (viewer as any)?.email ?? actor?.email ?? '').trim();
     const contactNumber = String(b.contactNumber ?? '').trim();
     const showContactEmailPublicly = false;
+    const publicFields = normalizePublicFields(b.publicFields);
     const linkedinUrl = sanitizeLinkedInProfileUrl(b.linkedinUrl || (viewer as any)?.linkedinProfileUrl || '') || sanitizeHttpUrl(b.linkedinUrl);
     const githubUrl = sanitizeHttpUrl(b.githubUrl);
     const demoUrl = sanitizeHttpUrl(b.demoUrl);
@@ -3037,17 +4149,40 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       return;
     }
 
+    const creatorUserId = String(actor?.actorId || (viewer as any)?.linkedinSub || (viewer as any)?.sub || (viewer as any)?.uid || (viewer as any)?.id || '').trim();
+    const normalizedContactEmail = normalizeEmailForDuplicateCheck(contactEmail);
+    const normalizedTitle = title.slice(0, 160).trim().toLowerCase();
+
+    // Prevent duplicate submissions (same project re-submitted by same person / double-click / refresh-resubmit).
     const existingSame = await db
-      .select({ id: showcaseProjects.id, title: showcaseProjects.title, contactEmail: showcaseProjects.contactEmail, submissionCode: showcaseProjects.submissionCode })
+      .select({
+        id: showcaseProjects.id,
+        title: showcaseProjects.title,
+        contactEmail: showcaseProjects.contactEmail,
+        submissionCode: showcaseProjects.submissionCode,
+        approvalStatus: showcaseProjects.approvalStatus,
+        moderationStatus: showcaseProjects.moderationStatus,
+        creatorUserId: showcaseProjects.creatorUserId,
+        authorSub: showcaseProjects.authorSub,
+      })
       .from(showcaseProjects)
-      .where(eq(showcaseProjects.title, title.slice(0, 160)));
-    if (existingSame.some((row) => normalizeEmailForDuplicateCheck(row.contactEmail) === normalizeEmailForDuplicateCheck(contactEmail))) {
-      res.status(409).json({ error: `A showcase project named "${title}" has already been submitted with this email.` });
+      .where(ilike(showcaseProjects.title, title.slice(0, 160)));
+    const duplicate = existingSame.find((row) => {
+      const sameEmail = normalizeEmailForDuplicateCheck(row.contactEmail) === normalizedContactEmail;
+      const sameTitle = String(row.title || '').trim().toLowerCase() === normalizedTitle;
+      const sameCreator = creatorUserId && [row.creatorUserId, row.authorSub].some((v) => String(v || '').trim() === creatorUserId);
+      return sameTitle && (sameEmail || sameCreator);
+    });
+    if (duplicate) {
+      res.status(409).json({
+        error: `This project has already been submitted. (Reference: ${duplicate.submissionCode || `SHW-${duplicate.id}`}, Status: ${normalizeShowcaseApprovalStatus(duplicate.approvalStatus, duplicate.moderationStatus)})`,
+        submissionCode: duplicate.submissionCode || `SHW-${duplicate.id}`,
+        existingProjectId: duplicate.id,
+      });
       return;
     }
 
     const submissionCode = `SHW-${buildReferenceDatePrefix()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-    const creatorUserId = String((viewer as any)?.linkedinSub || (viewer as any)?.sub || (viewer as any)?.uid || (viewer as any)?.id || '').trim();
     const finalScreenshots = screenshots.length > 0 ? screenshots : (projectImageUrl ? [projectImageUrl] : []);
 
     const runInsert = () => db
@@ -3084,6 +4219,7 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
         rejectionReason: '',
         sheetsSyncStatus: 'Pending',
         visibility,
+        publicFields,
         publishedAt: null,
       } as any)
       .returning();
@@ -5078,7 +6214,49 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res: Response) => 
   });
 });
 
-app.get('/api/admin/overview', requireAdmin, async (_req: AuthRequest, res: Response) => {
+function requireAdmin2FA(actionLabel: string) {
+  return async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+    await requireAdmin(req, res, async () => {
+      const actor = req.actor!;
+      const twoFa = await validate2FARequest(req, actor, ['admin_action', 'sensitive_read', 'sensitive_write', 'document_download']);
+      if (!twoFa.ok) {
+        await writeAuditLog({
+          req,
+          actor,
+          action: `${actionLabel}_2FA_REQUIRED`,
+          status: 'DENIED',
+          reason: twoFa.reason || 'Admin 2FA required',
+        });
+        res.status(403).json({
+          error: twoFa.reason || 'Mandatory 2FA verification is required for administrator access.',
+          code: twoFa.enrolled ? '2FA_REQUIRED' : '2FA_ENROLL_REQUIRED',
+          enrolled: Boolean(twoFa.enrolled),
+        });
+        return;
+      }
+      await writeAuditLog({
+        req,
+        actor,
+        action: actionLabel,
+        resourceType: 'admin_endpoint',
+        resourceId: req.params?.id ? String(req.params.id) : req.path,
+        status: 'SUCCESS',
+      });
+      next();
+    });
+  };
+}
+
+app.get('/api/admin/audit-logs', requireAdmin2FA('ADMIN_AUDIT_LOGS_READ'), async (_req: AuthRequest, res: Response) => {
+  try {
+    const rows = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(200);
+    res.json({ items: rows });
+  } catch {
+    res.status(500).json({ error: 'Unable to load audit logs.' });
+  }
+});
+
+app.get('/api/admin/overview', requireAdmin2FA('ADMIN_OVERVIEW_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     await ensureBaselineSeed();
     const allOpps = await db.select().from(opportunities);
@@ -5494,7 +6672,7 @@ app.delete('/api/admin/announcements/:id', requireAdmin, async (req: AuthRequest
 });
 
 // Admin Inquiries, Customer Orders & Website Projects
-app.get('/api/admin/inquiries', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/inquiries', requireAdmin2FA('ADMIN_INQUIRIES_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db.select().from(clientInquiries).orderBy(desc(clientInquiries.createdAt));
     res.json({ items: rows });
@@ -5503,7 +6681,7 @@ app.get('/api/admin/inquiries', requireAdmin, async (_req: AuthRequest, res: Res
   }
 });
 
-app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/orders', requireAdmin2FA('ADMIN_ORDERS_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db.select().from(customerOrders).orderBy(desc(customerOrders.createdAt));
     res.json({ items: rows });
@@ -5512,7 +6690,7 @@ app.get('/api/admin/orders', requireAdmin, async (_req: AuthRequest, res: Respon
   }
 });
 
-app.put('/api/admin/inquiries/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/inquiries/:id', requireAdmin2FA('ADMIN_INQUIRY_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -5598,7 +6776,7 @@ app.put('/api/admin/inquiries/:id', requireAdmin, async (req: AuthRequest, res: 
   }
 });
 
-app.get('/api/admin/projects', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/projects', requireAdmin2FA('ADMIN_PROJECTS_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const projs = await db.select().from(websiteProjects).orderBy(desc(websiteProjects.updatedAt));
     const milestones = await db.select().from(paymentMilestones).orderBy(paymentMilestones.milestoneNumber);
@@ -5612,7 +6790,7 @@ app.get('/api/admin/projects', requireAdmin, async (_req: AuthRequest, res: Resp
   }
 });
 
-app.put('/api/admin/projects/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/projects/:id', requireAdmin2FA('ADMIN_PROJECT_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -5662,7 +6840,7 @@ app.put('/api/admin/projects/:id', requireAdmin, async (req: AuthRequest, res: R
   }
 });
 
-app.put('/api/admin/milestones/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/milestones/:id', requireAdmin2FA('ADMIN_MILESTONE_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const status = String(req.body?.status ?? 'Pending');
@@ -5793,7 +6971,7 @@ app.delete('/api/admin/portfolio/:id', requireAdmin, async (req: AuthRequest, re
 });
 
 // Admin Messages
-app.get('/api/admin/messages', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/messages', requireAdmin2FA('ADMIN_MESSAGES_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db.select().from(contactMessages).orderBy(desc(contactMessages.createdAt));
     res.json({ items: rows });
@@ -5802,7 +6980,7 @@ app.get('/api/admin/messages', requireAdmin, async (_req: AuthRequest, res: Resp
   }
 });
 
-app.put('/api/admin/messages/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/messages/:id', requireAdmin2FA('ADMIN_MESSAGE_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const updated = await db
@@ -5836,7 +7014,7 @@ app.delete('/api/admin/community/:id', requireAdmin, async (req: AuthRequest, re
 });
 
 // Admin Project Showcase & Inquiries Moderation
-app.get('/api/admin/showcase', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/showcase', requireAdmin2FA('ADMIN_SHOWCASE_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     await ensureShowcaseSchema().catch(() => {});
     const rows = await db.select().from(showcaseProjects).orderBy(desc(showcaseProjects.createdAt));
@@ -5853,7 +7031,7 @@ app.get('/api/admin/showcase', requireAdmin, async (_req: AuthRequest, res: Resp
   }
 });
 
-app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/showcase/:id', requireAdmin2FA('ADMIN_SHOWCASE_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -5922,7 +7100,7 @@ app.put('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: R
   }
 });
 
-app.delete('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.delete('/api/admin/showcase/:id', requireAdmin2FA('ADMIN_SHOWCASE_DELETE'), async (req: AuthRequest, res: Response) => {
   try {
     await db.delete(showcaseProjects).where(eq(showcaseProjects.id, Number(req.params.id)));
     res.json({ ok: true });
@@ -5932,7 +7110,7 @@ app.delete('/api/admin/showcase/:id', requireAdmin, async (req: AuthRequest, res
 });
 
 // Admin: Send message to project developer
-app.post('/api/admin/showcase/:id/message', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.post('/api/admin/showcase/:id/message', requireAdmin2FA('ADMIN_SHOWCASE_MESSAGE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -5990,7 +7168,7 @@ app.post('/api/admin/showcase/:id/message', requireAdmin, async (req: AuthReques
 });
 
 // Admin Project Requirements CRUD
-app.get('/api/admin/requirements', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/requirements', requireAdmin2FA('ADMIN_REQUIREMENTS_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db
       .select()
@@ -6002,7 +7180,7 @@ app.get('/api/admin/requirements', requireAdmin, async (_req: AuthRequest, res: 
   }
 });
 
-app.put('/api/admin/requirements/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/requirements/:id', requireAdmin2FA('ADMIN_REQUIREMENT_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -6021,7 +7199,7 @@ app.put('/api/admin/requirements/:id', requireAdmin, async (req: AuthRequest, re
   }
 });
 
-app.delete('/api/admin/requirements/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.delete('/api/admin/requirements/:id', requireAdmin2FA('ADMIN_REQUIREMENT_DELETE'), async (req: AuthRequest, res: Response) => {
   try {
     await db.delete(projectRequirements).where(eq(projectRequirements.id, Number(req.params.id)));
     res.json({ ok: true });
@@ -6031,7 +7209,7 @@ app.delete('/api/admin/requirements/:id', requireAdmin, async (req: AuthRequest,
 });
 
 // Admin Call Bookings CRUD
-app.get('/api/admin/call-bookings', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/call-bookings', requireAdmin2FA('ADMIN_BOOKINGS_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db
       .select()
@@ -6043,7 +7221,7 @@ app.get('/api/admin/call-bookings', requireAdmin, async (_req: AuthRequest, res:
   }
 });
 
-app.put('/api/admin/call-bookings/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/call-bookings/:id', requireAdmin2FA('ADMIN_BOOKING_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const id = Number(req.params.id);
     const b = req.body ?? {};
@@ -6062,7 +7240,7 @@ app.put('/api/admin/call-bookings/:id', requireAdmin, async (req: AuthRequest, r
   }
 });
 
-app.delete('/api/admin/call-bookings/:id', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.delete('/api/admin/call-bookings/:id', requireAdmin2FA('ADMIN_BOOKING_DELETE'), async (req: AuthRequest, res: Response) => {
   try {
     await db.delete(callBookings).where(eq(callBookings.id, Number(req.params.id)));
     res.json({ ok: true });
@@ -6124,7 +7302,7 @@ function toCsv(rows: Record<string, unknown>[]) {
   return [headers.join(','), ...rows.map((r) => headers.map((h) => esc((r as any)[h])).join(','))].join('\n');
 }
 
-app.get('/api/admin/export/:type', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.get('/api/admin/export/:type', requireAdmin2FA('ADMIN_EXPORT_CSV'), async (req: AuthRequest, res: Response) => {
   try {
     const type = String(req.params.type || '').toLowerCase();
     let rows: Record<string, unknown>[] = [];
@@ -6198,7 +7376,7 @@ app.get('/api/admin/sheets/status', requireAdmin, async (_req: AuthRequest, res:
   }
 });
 
-app.post('/api/admin/sheets/setup', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.post('/api/admin/sheets/setup', requireAdmin2FA('ADMIN_SHEETS_SETUP'), async (req: AuthRequest, res: Response) => {
   const googleToken = String(req.headers['x-google-access-token'] ?? '').trim();
   if (!googleToken) {
     res.status(401).json({
@@ -6218,7 +7396,7 @@ app.post('/api/admin/sheets/setup', requireAdmin, async (req: AuthRequest, res: 
   }
 });
 
-app.post('/api/admin/sheets/sync', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.post('/api/admin/sheets/sync', requireAdmin2FA('ADMIN_SHEETS_SYNC'), async (req: AuthRequest, res: Response) => {
   const googleToken = String(req.headers['x-google-access-token'] ?? '').trim();
   if (!googleToken) {
     res.status(401).json({
@@ -6239,7 +7417,7 @@ app.post('/api/admin/sheets/sync', requireAdmin, async (req: AuthRequest, res: R
 });
 
 // Admin Excel (.xlsx) & CSV Export Routes
-app.get('/api/admin/export/:dataset', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.get('/api/admin/export/:dataset', requireAdmin2FA('ADMIN_EXPORT_DATASET'), async (req: AuthRequest, res: Response) => {
   try {
     const dataset = String(req.params.dataset || '').toLowerCase();
     const format = String(req.query.format || 'xlsx').toLowerCase() === 'csv' ? 'csv' : 'xlsx';
@@ -6318,7 +7496,7 @@ app.get('/api/admin/export/:dataset', requireAdmin, async (req: AuthRequest, res
   }
 });
 
-app.get('/api/admin/showcase-inquiries', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/showcase-inquiries', requireAdmin2FA('ADMIN_SHOWCASE_INQUIRIES_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db
       .select({
@@ -6436,7 +7614,7 @@ app.get('/api/admin/settings', requireAdmin, async (_req: AuthRequest, res: Resp
   }
 });
 
-app.put('/api/admin/settings/:key', requireAdmin, async (req: AuthRequest, res: Response) => {
+app.put('/api/admin/settings/:key', requireAdmin2FA('ADMIN_SETTINGS_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
     const key = String(req.params.key);
     const allowedKeys = [
@@ -6732,7 +7910,7 @@ app.post('/api/feedback', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/admin/feedback', requireAdmin, async (_req: AuthRequest, res: Response) => {
+app.get('/api/admin/feedback', requireAdmin2FA('ADMIN_FEEDBACK_READ'), async (_req: AuthRequest, res: Response) => {
   try {
     await ensureFeedbackTable();
     if (!(process.env['DATABASE_URL'] || process.env['SQL_HOST'])) { res.json({ items: [] }); return; }
