@@ -40,6 +40,11 @@ export const PptStudioSection: React.FC<PptStudioSectionProps> = ({ onOrderPpt }
 
   const clampedSlides = Math.min(16, Math.max(8, slideCount));
 
+  const parseJsonSafe = async (res: Response) => {
+    const text = await res.text();
+    try { return text ? JSON.parse(text) : {}; } catch { return { error: text?.slice(0, 200) || 'Unexpected server response.' }; }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -49,7 +54,7 @@ export const PptStudioSection: React.FC<PptStudioSectionProps> = ({ onOrderPpt }
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/uploads?kind=document', { method: 'POST', body: fd });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Upload failed.');
       setUploadedRefs((prev) => [...prev, { name: data.name || file.name, url: data.url }]);
     } catch (err) {
@@ -85,10 +90,12 @@ export const PptStudioSection: React.FC<PptStudioSectionProps> = ({ onOrderPpt }
           referenceMaterials: refSummary,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Unable to generate presentation deck.');
+      if (!data?.deck?.slides?.length) throw new Error('No slide outline was generated. Please try again.');
       setDeck(data.deck);
       setActiveSlide(0);
+      if (data.warning) setError(String(data.warning));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to generate PPT outline.');
     } finally {

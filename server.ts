@@ -5656,6 +5656,48 @@ app.post('/api/ai/project-summary', async (req: Request, res: Response) => {
   }
 });
 
+function buildTemplatePptDeck(topic: string, audience: string, targetCount: number, referenceMaterials: string) {
+  const safeTopic = topic || 'Presentation Topic';
+  const safeAudience = audience || 'General Audience';
+  const base = [
+    { heading: `${safeTopic}: Title & Overview`, bullets: [`Introduce ${safeTopic}`, `Purpose and expected outcome for ${safeAudience}`, 'Agenda and key takeaways'], visualCue: 'Title slide with clean hero graphic and agenda icons', speakerNotes: 'Set context and explain what the audience will learn.' },
+    { heading: 'Background / Context', bullets: [`Why ${safeTopic} matters now`, 'Current situation and key facts', `Relevant context for ${safeAudience}`], visualCue: 'Timeline or context diagram', speakerNotes: 'Give just enough background to frame the problem.' },
+    { heading: 'Problem Statement', bullets: ['Core challenge or pain point', 'Who is affected and how', 'Why existing approaches fall short'], visualCue: 'Problem-impact matrix', speakerNotes: 'Make the problem specific and measurable.' },
+    { heading: 'Goals & Objectives', bullets: ['Primary objective', 'Success criteria / metrics', 'Scope for this presentation'], visualCue: 'Goal checklist or KPI cards', speakerNotes: 'Clarify what success looks like.' },
+    { heading: 'Proposed Solution / Approach', bullets: [`How ${safeTopic} addresses the problem`, 'Key components or steps', 'Why this approach works'], visualCue: 'Solution architecture or flow diagram', speakerNotes: 'Explain the solution at a high level first.' },
+    { heading: 'Key Features / Main Points', bullets: ['Main point 1 with benefit', 'Main point 2 with benefit', 'Main point 3 with benefit'], visualCue: 'Three-column feature cards', speakerNotes: 'Focus on benefits, not just features.' },
+    { heading: 'Process / Methodology', bullets: ['Step-by-step process', 'Roles/tools involved', 'Timeline or milestones'], visualCue: 'Process flowchart', speakerNotes: 'Walk through the execution plan clearly.' },
+    { heading: 'Implementation Plan', bullets: ['Phase-wise rollout', 'Resources required', 'Risk mitigation basics'], visualCue: 'Roadmap / Gantt-style visual', speakerNotes: 'Show how the plan becomes real.' },
+    { heading: 'Impact / Benefits', bullets: ['Expected outcomes', 'Value for stakeholders', 'Short-term and long-term gains'], visualCue: 'Before-vs-after comparison chart', speakerNotes: 'Quantify impact where possible.' },
+    { heading: 'Evidence / Examples', bullets: ['Supporting example or case point', 'Data or observation', 'What this proves'], visualCue: 'Chart or case-study snapshot', speakerNotes: 'Use evidence to build trust.' },
+    { heading: 'Challenges & Mitigations', bullets: ['Potential challenge', 'Mitigation strategy', 'Contingency plan'], visualCue: 'Risk matrix', speakerNotes: 'Show preparedness and realism.' },
+    { heading: 'Budget / Resources (If Applicable)', bullets: ['Key resources needed', 'Estimated effort/cost range', 'Optimization opportunities'], visualCue: 'Simple budget/resource table', speakerNotes: 'Keep estimates transparent.' },
+    { heading: 'Results / Expected Outcomes', bullets: ['What success will look like', 'How results will be measured', 'Next evaluation checkpoint'], visualCue: 'Dashboard/KPI mockup', speakerNotes: 'Connect outcomes to goals.' },
+    { heading: 'Future Scope', bullets: ['Next improvements', 'Scaling opportunities', 'Long-term vision'], visualCue: 'Growth roadmap', speakerNotes: 'End with forward momentum.' },
+    { heading: 'Summary & Next Steps', bullets: ['Key takeaways', 'Immediate next actions', 'Owner/timeline for follow-up'], visualCue: 'Summary checklist', speakerNotes: 'Close with clear actions.' },
+    { heading: 'Q&A / Thank You', bullets: ['Invite questions', 'Contact/follow-up details', 'Thank the audience'], visualCue: 'Thank-you slide with contact info', speakerNotes: 'Open the floor for discussion.' },
+  ];
+  const slides = base.slice(0, targetCount).map((s, idx) => ({
+    slideNumber: idx + 1,
+    heading: s.heading,
+    bullets: s.bullets,
+    visualCue: s.visualCue,
+    speakerNotes: referenceMaterials
+      ? `${s.speakerNotes} Reference: ${referenceMaterials.slice(0, 120)}${referenceMaterials.length > 120 ? '...' : ''}`
+      : s.speakerNotes,
+  }));
+  while (slides.length < targetCount) {
+    const n = slides.length + 1;
+    slides.push({ slideNumber: n, heading: `Additional Insight ${n}`, bullets: [`Key point for ${safeTopic}`, 'Supporting detail', 'Actionable takeaway'], visualCue: 'Simple infographic', speakerNotes: 'Add supporting detail.' });
+  }
+  return {
+    title: safeTopic,
+    subtitle: `Prepared for ${safeAudience}`,
+    slideCount: slides.length,
+    slides,
+  };
+}
+
 app.post('/api/ai/ppt-outline', async (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`ppt:${ip}`, 15, 60_000)) {
@@ -5680,106 +5722,91 @@ app.post('/api/ai/ppt-outline', async (req: Request, res: Response) => {
     }
     const targetCount = Math.round(requestedCount);
 
-    const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Create a structured ${targetCount}-slide presentation deck outline on:
+    try {
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Create a structured ${targetCount}-slide presentation deck outline on:
 Topic: ${topic}
 Audience: ${audience}
 Reference notes / uploaded file names: ${referenceMaterials || 'None provided'}
 
 STRICT RULES:
-1. Generate EXACTLY ${targetCount} slides (minimum 8, maximum 16 â€” NEVER exceed 16 slides).
+1. Generate EXACTLY ${targetCount} slides (minimum 8, maximum 16 - NEVER exceed 16 slides).
 2. Each slide must have a concise Heading, 3 to 4 SHORT crisp bullet points (no long paragraphs!), a relevant visual/diagram suggestion (visualCue), and brief speaker notes.
 3. Follow a logical arc: Title/Overview -> Context/Problem -> Solution/Architecture -> Deep Dives -> Implementation/Results -> Conclusion/Q&A.`,
-      config: {
-        systemInstruction: 'You are IDEA BRIDGE PPT Presentation Architect. Always output crisp, short bullet points suitable for slides, and strictly obey the exact requested slide count between 8 and 16.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            subtitle: { type: Type.STRING },
-            slides: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  slideNumber: { type: Type.INTEGER },
-                  heading: { type: Type.STRING },
-                  bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  visualCue: { type: Type.STRING },
-                  speakerNotes: { type: Type.STRING },
+        config: {
+          systemInstruction: 'You are IDEA BRIDGE PPT Presentation Architect. Always output crisp, short bullet points suitable for slides, and strictly obey the exact requested slide count between 8 and 16.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subtitle: { type: Type.STRING },
+              slides: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    slideNumber: { type: Type.INTEGER },
+                    heading: { type: Type.STRING },
+                    bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    visualCue: { type: Type.STRING },
+                    speakerNotes: { type: Type.STRING },
+                  },
                 },
               },
             },
           },
         },
-      },
-    });
-
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-      title?: string;
-      subtitle?: string;
-      slides?: Array<{
-        slideNumber?: number;
-        heading?: string;
-        bullets?: string[];
-        visualCue?: string;
-        speakerNotes?: string;
-      }>;
-    };
-
-    const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
-    const normalizedSlides = rawSlides.slice(0, 16).map((s, idx) => ({
-      slideNumber: idx + 1,
-      heading: String(s.heading ?? `Slide ${idx + 1}`).trim(),
-      bullets: Array.isArray(s.bullets)
-        ? s.bullets.map((pt) => String(pt).trim()).filter(Boolean).slice(0, 5)
-        : ['Key point overview'],
-      visualCue: String(s.visualCue ?? 'Clean diagram or infographic').trim(),
-      speakerNotes: String(s.speakerNotes ?? '').trim(),
-    }));
-
-    while (normalizedSlides.length < Math.max(8, targetCount) && normalizedSlides.length < 16) {
-      const n = normalizedSlides.length + 1;
-      normalizedSlides.push({
-        slideNumber: n,
-        heading: n === targetCount ? 'Summary & Next Steps' : `Key Insight ${n}`,
-        bullets: [
-          `Core takeaway for ${topic}`,
-          'Actionable milestone and impact',
-          'Discussion & Q&A prompt',
-        ],
-        visualCue: 'Minimalist structured comparison card',
-        speakerNotes: 'Summarize key points concisely for the audience.',
       });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as any;
+      const rawSlides = Array.isArray(parsed?.slides) ? parsed.slides : [];
+      const normalizedSlides = rawSlides.slice(0, 16).map((s: any, idx: number) => ({
+        slideNumber: idx + 1,
+        heading: String(s?.heading ?? `Slide ${idx + 1}`).trim(),
+        bullets: Array.isArray(s?.bullets) ? s.bullets.map((pt: any) => String(pt).trim()).filter(Boolean).slice(0, 5) : ['Key point overview'],
+        visualCue: String(s?.visualCue ?? 'Clean diagram or infographic').trim(),
+        speakerNotes: String(s?.speakerNotes ?? '').trim(),
+      }));
+
+      while (normalizedSlides.length < Math.max(8, targetCount) && normalizedSlides.length < 16) {
+        const n = normalizedSlides.length + 1;
+        normalizedSlides.push({
+          slideNumber: n,
+          heading: n === targetCount ? 'Summary & Next Steps' : `Key Insight ${n}`,
+          bullets: [`Core takeaway for ${topic}`, 'Actionable milestone and impact', 'Discussion & Q&A prompt'],
+          visualCue: 'Minimalist structured comparison card',
+          speakerNotes: 'Summarize key points concisely for the audience.',
+        });
+      }
+
+      const finalSlides = normalizedSlides.slice(0, Math.min(16, Math.max(8, targetCount))).map((s: any, idx: number) => ({ ...s, slideNumber: idx + 1 }));
+      res.status(200).json({
+        deck: {
+          title: String(parsed?.title || topic),
+          subtitle: String(parsed?.subtitle || `Prepared for ${audience}`),
+          slideCount: finalSlides.length,
+          slides: finalSlides,
+        },
+      });
+      return;
+    } catch (aiError) {
+      console.error('PPT outline AI unavailable, using template fallback:', aiError);
+      const fallback = buildTemplatePptDeck(topic, audience, targetCount, referenceMaterials);
+      res.status(200).json({
+        deck: fallback,
+        warning: 'AI service is unavailable right now. A template-based outline was generated instead.',
+      });
+      return;
     }
-
-    const finalSlides = normalizedSlides.slice(0, Math.min(16, Math.max(8, targetCount))).map((s, idx) => ({
-      ...s,
-      slideNumber: idx + 1,
-    }));
-
-    res.json({
-      deck: {
-        title: String(parsed.title || topic),
-        subtitle: String(parsed.subtitle || `Prepared for ${audience}`),
-        slideCount: finalSlides.length,
-        slides: finalSlides,
-      },
-    });
   } catch (error) {
     console.error('PPT outline error:', error);
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Unable to generate presentation outline.',
-    });
+    res.status(500).json({ error: 'Unable to generate presentation outline. Please try again.' });
   }
 });
 
-// ==========================================
-// RATHIMA & RANKHOLDER FEATURED PROJECT APIS
-// ==========================================
 app.post('/api/ai/rathima', async (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
   if (!checkRateLimit(`rathima:${ip}`, 25, 60_000)) {
