@@ -6,7 +6,7 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { Type } from '@google/genai';
 import { db, createPool } from './src/db/index.ts';
 
@@ -2371,33 +2371,50 @@ app.post('/api/auth/2fa/email/send', requireAuth, async (req: AuthRequest, res: 
     const lockKey = 'email-otp-send:' + actor.actorId;
     const lock = checkOtpLockout(lockKey, 5, 10 * 60_000);
     if (!lock.ok) { res.status(429).json({ error: 'Too many OTP requests. Please wait and try again.' }); return; }
-    if (!checkRateLimit('2fa-email-send:' + actor.actorId, 3, 10 * 60_000)) {
+    if (!checkRateLimit('2fa-email-send:' + actor.actorId, 5, 10 * 60_000)) {
       res.status(429).json({ error: 'Too many OTP requests. Please wait before requesting another code.' }); return;
     }
     const to = String(actor.email || '').trim().toLowerCase();
-    if (!to) { res.status(400).json({ error: 'No email address is available for this account.' }); return; }
+    if (!to) { res.status(400).json({ error: 'No verified email address is available for this account.' }); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) { res.status(400).json({ error: 'A valid verified email address is required.' }); return; }
+    const requestedScope = String((req.body as any)?.scope ?? '').trim();
+    if (requestedScope === 'admin_action' && !actor.isAdmin) {
+      res.status(403).json({ error: 'Admin access required.' }); return;
+    }
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    const codeHash = sha256Hex(code + ':' + actor.actorId);
-    const expiresAt = new Date(Date.now() + 10 * 60_000);
+    // 60-second resend cooldown per actor (server-side).
     const pool = createPool();
+    const recent = await pool.query(
+      `SELECT created_at FROM email_otp_challenges WHERE actor_id=$1 ORDER BY created_at DESC LIMIT 1`,
+      [actor.actorId],
+    );
+    const lastCreatedAt = recent.rows?.[0]?.created_at ? new Date(recent.rows[0].created_at).getTime() : 0;
+    const waitMs = 60_000 - (Date.now() - lastCreatedAt);
+    if (lastCreatedAt && waitMs > 0) {
+      res.status(429).json({ error: `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting another code.`, cooldownSeconds: Math.ceil(waitMs / 1000), maskedEmail: maskEmail(to) });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = sha256Hex(code + ':' + actor.actorId);
+    const expiresAt = new Date(Date.now() + 5 * 60_000);
     await pool.query('INSERT INTO email_otp_challenges (actor_id, email, code_hash, expires_at) VALUES ($1,$2,$3,$4)', [actor.actorId, to, codeHash, expiresAt]);
 
     const sent = await deliverEmail({
       to,
       subject: 'IDEA BRIDGE admin verification code',
-      text: `Your IDEA BRIDGE verification code is: ${code}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.`,
+      text: `Your IDEA BRIDGE verification code is: ${code}\n\nThis code expires in 5 minutes. If you did not request this, ignore this email.`,
     });
     if (!sent.ok) {
       recordOtpFailure(lockKey);
       await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_SEND_FAILED', status: 'FAILED', reason: sent.error || 'email send failed' });
-      res.status(500).json({ error: 'Unable to send email OTP. Please check mail configuration.' }); return;
+      res.status(500).json({ error: 'Unable to send email verification code. Please try again later.' }); return;
     }
-    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_SENT', status: 'SUCCESS', metadata: { email: to.replace(/(^.).*(@.*$)/, '$1***$2') } });
-    res.json({ ok: true, message: 'Verification code sent to your email.', expiresAt });
+    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_SENT', status: 'SUCCESS', metadata: { email: maskEmail(to) } });
+    res.json({ ok: true, message: 'Verification code sent to your email.', expiresAt, maskedEmail: maskEmail(to), cooldownSeconds: 60 });
   } catch (error) {
     console.error('Email OTP send failed:', error);
-    res.status(500).json({ error: 'Unable to send email OTP.' });
+    res.status(500).json({ error: 'Unable to send email verification code.' });
   }
 });
 
@@ -2437,15 +2454,36 @@ app.post('/api/auth/2fa/email/verify', requireAuth, async (req: AuthRequest, res
     await pool.query('UPDATE email_otp_challenges SET consumed_at=NOW() WHERE id=$1', [row.id]);
     clearOtpFailures(lockKey);
 
+    // Invalidate previously exposed/obsolete TOTP enrollment secrets for this actor after successful email verification.
+    // This removes old authenticator secrets from active use while preserving admin access via email OTP.
+    try {
+      await db
+        .update(userTwoFactor)
+        .set({
+          totpSecretEncrypted: '',
+          recoveryCodesHash: [],
+          isEnabled: false,
+          verifiedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(userTwoFactor.actorId, actor.actorId));
+      await db
+        .update(twoFactorVerifications)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(twoFactorVerifications.actorId, actor.actorId), isNull(twoFactorVerifications.revokedAt)));
+    } catch (cleanupError) {
+      console.error('Post-email-verification TOTP cleanup failed (non-fatal):', cleanupError);
+    }
+
     const requestedScope = String((req.body as any)?.scope ?? (actor.isAdmin ? 'admin_action' : 'sensitive_write')).trim();
     const allowedScopes = ['sensitive_read', 'sensitive_write', 'document_download', 'admin_action'];
     let scope = allowedScopes.includes(requestedScope) ? requestedScope : 'sensitive_read';
     if (scope === 'admin_action' && !actor.isAdmin) scope = 'sensitive_write';
-    const ttlMs = scope === 'admin_action' || scope === 'sensitive_write' ? 3 * 60_000 : 5 * 60_000;
+    const ttlMs = scope === 'admin_action' || scope === 'sensitive_write' ? 10 * 60_000 : 10 * 60_000;
     const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '';
     const issued = await issue2FAVerificationToken({ actorId: actor.actorId, scope, ipAddress: ip, ttlMs });
     res.cookie(TWO_FA_COOKIE_NAME, issued.token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: ttlMs });
-    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_VERIFY_SUCCESS', status: 'SUCCESS', metadata: { scope } });
+    await writeAuditLog({ req, actor, action: '2FA_EMAIL_OTP_VERIFY_SUCCESS', status: 'SUCCESS', metadata: { scope, method: 'email_otp' } });
     res.json({ verified: true, token: issued.token, expiresAt: issued.expiresAt, scope, method: 'email_otp' });
   } catch (error) {
     console.error('Email OTP verify failed:', error);
@@ -7033,7 +7071,12 @@ app.get('/api/admin/showcase', requireAdmin2FA('ADMIN_SHOWCASE_READ'), async (_r
 
 app.put('/api/admin/showcase/:id', requireAdmin2FA('ADMIN_SHOWCASE_UPDATE'), async (req: AuthRequest, res: Response) => {
   try {
+    await ensureShowcaseSchema().catch(() => {});
     const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid showcase project ID.' });
+      return;
+    }
     const b = req.body ?? {};
     const patch: Record<string, unknown> = {
       adminNotes: String(b.adminNotes ?? ''),
@@ -7094,8 +7137,13 @@ app.put('/api/admin/showcase/:id', requireAdmin2FA('ADMIN_SHOWCASE_UPDATE'), asy
       .set(patch)
       .where(eq(showcaseProjects.id, id))
       .returning();
+    if (updated.length === 0) {
+      res.status(404).json({ error: 'Showcase submission not found.' });
+      return;
+    }
     res.json({ item: updated[0] });
-  } catch {
+  } catch (err) {
+    console.error('Admin showcase update failed:', err);
     res.status(500).json({ error: 'Unable to update showcase submission.' });
   }
 });

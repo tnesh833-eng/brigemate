@@ -30,6 +30,7 @@ import {
   logOut,
   signInWithGoogle,
 } from '../lib/firebase';
+import { TwoFactorModal } from '../components/TwoFactorModal';
 import type {
   AdminNotification,
   AiAgentSettings,
@@ -145,7 +146,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [authLoading, setAuthLoading] = useState(true);
   const [role, setRole] = useState<string>('');
   const [authError, setAuthError] = useState('');
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const ADMIN_TABS: AdminTab[] = ['dashboard','notifications','requirements','call-bookings','inquiries','showcase','sheets','projects','community-orders','featured-projects','aptitude','ai-agent','latest-programs','videos','portfolio','founder','homepage','settings'];
+  const readTabFromHash = (): AdminTab => {
+    const raw = (typeof window !== 'undefined' ? window.location.hash.replace(/^#/, '') : '') as AdminTab;
+    return ADMIN_TABS.includes(raw) ? raw : 'dashboard';
+  };
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() => readTabFromHash());
+  const setActiveTab = (tab: AdminTab) => {
+    setActiveTabState(tab);
+    if (typeof window !== 'undefined') {
+      const nextHash = `#${tab}`;
+      if (window.location.hash !== nextHash) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
+    }
+  };
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
+  const [twoFactorEnrolled, setTwoFactorEnrolled] = useState(true);
+  const [twoFactorMessage, setTwoFactorMessage] = useState('');
 
   const [overview, setOverview] = useState<Record<string, number>>({});
   const [recentSubmissions, setRecentSubmissions] = useState<RecentSubmissionRow[]>([]);
@@ -221,6 +237,30 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         authFetch('/api/admin/settings'),
       ]);
 
+      // Mandatory admin 2FA gate (backend-enforced). Show setup/verify modal when needed.
+      const responses = [ovRes, reqRes, callRes, notifRes, oppRes, vidRes, annRes, inqRes, ordRes, commRes, projRes, portRes, svcRes, msgRes, showRes, showInqRes, aptRes, setRes];
+      for (const r of responses) {
+        if (r.status === 403) {
+          const data = await r.clone().json().catch(() => ({} as any));
+          if (data?.code === '2FA_REQUIRED' || data?.code === '2FA_ENROLL_REQUIRED') {
+            setTwoFactorEnrolled(data?.code !== '2FA_ENROLL_REQUIRED');
+            setTwoFactorMessage(data?.error || 'Email verification is required for admin access.');
+            setTwoFactorOpen(true);
+            return;
+          }
+        }
+      }
+      setTwoFactorMessage('');
+
+      if (ovRes.status === 403) {
+        const errBody = await ovRes.json().catch(() => ({}));
+        if (errBody?.code === '2FA_REQUIRED' || errBody?.code === '2FA_ENROLL_REQUIRED') {
+          setTwoFactorEnrolled(Boolean(errBody.enrolled));
+          setTwoFactorMessage(String(errBody.error || ''));
+          setTwoFactorOpen(true);
+          return;
+        }
+      }
       if (ovRes.ok) {
         const d = await ovRes.json();
         setOverview(d.stats || {});
@@ -299,6 +339,71 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     });
     return () => unsub();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail || {};
+      if (detail.code === '2FA_REQUIRED' || detail.code === '2FA_ENROLL_REQUIRED') {
+        setTwoFactorEnrolled(detail.code !== '2FA_ENROLL_REQUIRED');
+        setTwoFactorMessage(detail.error || 'Email verification is required for admin access.');
+        setTwoFactorOpen(true);
+      }
+    };
+    window.addEventListener('idea-bridge:2fa-required', handler as EventListener);
+    return () => window.removeEventListener('idea-bridge:2fa-required', handler as EventListener);
+  }, []);
+
+  useEffect(() => {
+    if (!user || role !== 'admin' || twoFactorOpen || activeTab !== 'showcase') return;
+    let active = true;
+    const refreshShowcase = async () => {
+      try {
+        const res = await authFetch('/api/admin/showcase');
+        if (!active) return;
+        if (res.status === 403) {
+          const errBody = await res.json().catch(() => ({} as any));
+          if (errBody?.code === '2FA_REQUIRED' || errBody?.code === '2FA_ENROLL_REQUIRED') {
+            setTwoFactorEnrolled(errBody?.code !== '2FA_ENROLL_REQUIRED');
+            setTwoFactorMessage(errBody?.error || 'Email verification is required for admin access.');
+            setTwoFactorOpen(true);
+            return;
+          }
+        }
+        if (res.ok) {
+          const data = await res.json();
+          if (active) setAdminShowcase(data.items || []);
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    void refreshShowcase();
+    const timer = window.setInterval(() => {
+      void refreshShowcase();
+    }, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user, role, twoFactorOpen, activeTab]);
+
+  // Keep Project Showcase approvals fresh (new submissions from another session) without manual refresh.
+  useEffect(() => {
+    if (authLoading || role !== 'admin' || twoFactorOpen) return;
+    const refresh = () => { void loadAdminData(); };
+    const onFocus = () => { if (document.visibilityState === 'visible') refresh(); };
+    const onVisibility = () => { if (document.visibilityState === 'visible') refresh(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && activeTab === 'showcase') refresh();
+    }, 15000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, [authLoading, role, twoFactorOpen, activeTab, loadAdminData]);
 
   const refreshAll = async () => {
     await Promise.all([loadAdminData(), onRefreshPublic()]);
@@ -393,6 +498,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
   return (
     <div className="bg-[#F7F9FC] min-h-screen">
+      <TwoFactorModal
+        open={twoFactorOpen}
+        enrolled={twoFactorEnrolled}
+        scope="admin_action"
+        title="Admin Two-Factor Authentication Required"
+        description={twoFactorMessage || 'Email verification is required to access protected admin data.'}
+        onClose={() => setTwoFactorOpen(false)}
+        onVerified={async () => {
+          setTwoFactorOpen(false);
+          setTwoFactorMessage('');
+          await loadAdminData();
+        }}
+      />
       <div className="max-w-[1440px] mx-auto flex flex-col lg:flex-row">
         {/* Admin Sidebar */}
         <aside className="lg:w-68 shrink-0 bg-[#0B1320] text-[#2DD4BF] p-4 lg:min-h-[calc(100vh-4rem)]">
@@ -616,11 +734,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           )}
 
           {activeTab === 'showcase' && (
-            <ShowcaseManager
-              projects={adminShowcase}
-              inquiries={adminShowcaseInquiries}
-              onRefresh={refreshAll}
-            />
+            <div className="space-y-4">
+              {twoFactorMessage ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <p className="font-semibold">Admin email verification required</p>
+                    <p className="text-xs mt-1">{twoFactorMessage} Protected data will load after email verification.</p>
+                  </div>
+                  <button type="button" onClick={() => setTwoFactorOpen(true)} className="px-4 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold cursor-pointer">Verify Email Code</button>
+                </div>
+              ) : null}
+              <ShowcaseManager
+                projects={adminShowcase}
+                inquiries={adminShowcaseInquiries}
+                onRefresh={refreshAll}
+              />
+            </div>
           )}
 
           {activeTab === 'featured-projects' && (
@@ -705,6 +834,21 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           )}
         </main>
       </div>
+      <TwoFactorModal
+        open={twoFactorOpen}
+        enrolled={twoFactorEnrolled}
+        scope="admin_action"
+        title="Admin 2FA Verification"
+        description={
+          twoFactorMessage ||
+          'Email verification required to access protected student, customer, and administrative records.'
+        }
+        onClose={() => setTwoFactorOpen(false)}
+        onVerified={() => {
+          setTwoFactorOpen(false);
+          void loadAdminData();
+        }}
+      />
     </div>
   );
 };

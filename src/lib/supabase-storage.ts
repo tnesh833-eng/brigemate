@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 let _client: SupabaseClient | null = null;
 
-export const STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'ideabridge-uploads';
+export const STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'idea-images';
 const STORAGE_PREFIX = 'sb://';
 
 function getSupabaseServiceKey(): string {
