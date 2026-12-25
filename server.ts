@@ -1942,7 +1942,7 @@ async function handleLinkedInCallback(req: Request, res: Response) {
     await createLinkedInSession(res, linkedinSub, accessToken);
     res.status(200).type('text/html').send(renderOAuthCallbackHtml('ok', 'linkedin'));
   } catch (error) {
-    // Safe diagnostic logging â€” never log auth codes, tokens, cookies, Client Secret, or DB URL
+    // Safe diagnostic logging ├óΓé¼ΓÇ¥ never log auth codes, tokens, cookies, Client Secret, or DB URL
     const safeError = {
       name: error instanceof Error ? error.name : 'Error',
       message: error instanceof Error ? error.message : String(error),
@@ -3280,7 +3280,7 @@ app.post('/api/videos/:id/comments', async (req: Request, res: Response) => {
   const videoId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
   if (!content || content.length > 1000) {
-    res.status(400).json({ error: 'Please write a comment (1â€“1000 characters).' });
+    res.status(400).json({ error: 'Please write a comment (1├óΓé¼ΓÇ£1000 characters).' });
     return;
   }
 
@@ -3705,7 +3705,7 @@ app.post('/api/community/posts/:id/comments', async (req: Request, res: Response
   const postId = Number(req.params.id);
   const content = String(req.body?.content ?? '').trim();
   if (!content || content.length > 1000) {
-    res.status(400).json({ error: 'Comment must be 1â€“1000 characters.' });
+    res.status(400).json({ error: 'Comment must be 1├óΓé¼ΓÇ£1000 characters.' });
     return;
   }
 
@@ -4476,7 +4476,7 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
 
     const websiteCategory = String(body.websiteCategory ?? '').trim();
     const projectTitle =
-      String(body.projectTitle ?? '').trim() || `${websiteCategory || 'Digital'} Project â€” ${name}`;
+      String(body.projectTitle ?? '').trim() || `${websiteCategory || 'Digital'} Project ├óΓé¼ΓÇ¥ ${name}`;
     const projectDescription = String(body.projectDescription ?? '').trim();
     const additionalRequirements = String(body.additionalRequirements ?? '').trim();
     const requiredPages = String(body.requiredPages ?? '').trim();
@@ -4624,7 +4624,7 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
         previousProjectRef: previousProjectRef.slice(0, 200),
         projectSummary: projectSummary.slice(0, 4000),
         emailDeliveryStatus: emailResult.status,
-        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (â‚¹0)' : 'Pending Review',
+        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (├óΓÇÜ┬╣0)' : 'Pending Review',
       })
       .returning();
 
@@ -4646,7 +4646,7 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: inserted[0].inquiryCode,
       personName: inserted[0].name,
-      summary: `${inserted[0].websiteCategory} â€” ${inserted[0].projectTitle}`,
+      summary: `${inserted[0].websiteCategory} ├óΓé¼ΓÇ¥ ${inserted[0].projectTitle}`,
       isRead: false,
     });
 
@@ -4664,8 +4664,8 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       emailDetail: emailResult.detail,
       message: paymentStatus.enabled
         ? (quote.isFreeOrder
-          ? 'Confirmed! Your First Eligible Project order is â‚¹0 (FREE).'
-          : `Order #${quote.orderNumberForCustomer} confirmed at â‚¹${quote.calculatedPriceInr}.`)
+          ? 'Confirmed! Your First Eligible Project order is ├óΓÇÜ┬╣0 (FREE).'
+          : `Order #${quote.orderNumberForCustomer} confirmed at ├óΓÇÜ┬╣${quote.calculatedPriceInr}.`)
         : paymentStatus.message + ' ' + (quote.isFreeOrder ? 'Order recorded as free for future payment.' : 'Order recorded. Payment will be processed when available.'),
       paymentStatus: paymentStatus.enabled ? 'active' : 'opening_soon',
     });
@@ -4777,7 +4777,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
     );
     const serviceCategory = String(body.serviceCategory ?? body.websiteCategory ?? '').trim();
     const projectTitle =
-      String(body.projectTitle ?? '').trim() || `${serviceCategory || 'Service'} Order â€” ${fullName}`;
+      String(body.projectTitle ?? '').trim() || `${serviceCategory || 'Service'} Order ├óΓé¼ΓÇ¥ ${fullName}`;
     const serviceRequirements = String(body.serviceRequirements ?? body.projectDescription ?? '').trim();
     const additionalNotes = String(body.additionalRequirements ?? '').trim();
     const budget = String(body.budget ?? '').trim();
@@ -4899,7 +4899,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
         calculatedPriceInr: quote.calculatedPriceInr,
         projectSummary: serviceRequirements.slice(0, 500),
         emailDeliveryStatus: emailResult.status,
-        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (â‚¹0)' : 'Pending Review',
+        eligibilityStatus: quote.isFreeOrder ? 'Approved Free (├óΓÇÜ┬╣0)' : 'Pending Review',
         sheetsSyncStatus: 'Pending',
       })
       .returning();
@@ -4922,7 +4922,7 @@ app.post('/api/services/order', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: orderCode,
       personName: fullName,
-      summary: `${serviceCategory} â€” ${projectTitle}`,
+      summary: `${serviceCategory} ├óΓé¼ΓÇ¥ ${projectTitle}`,
       isRead: false,
     });
 
@@ -5143,8 +5143,8 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
       ? serviceRows.map((s: any) => `- ${s.title}: ${s.shortDescription || ''}${s.priceLabel ? ` (Price: ${s.priceLabel})` : ''}${s.timelineLabel ? ` | Timeline: ${s.timelineLabel}` : ''}`).join('\n')
       : '- Website Development\n- Portfolio Development\n- PPT Presentation\n- Document Creation\n- Custom Web Apps';
 
-    const showcaseLines = showcaseRows.slice(0, 5).map((p: any) => `- ${p.title} (${p.category || 'Project'})${p.status ? ` — ${p.status}` : ''}`).join('\n') || '- No public showcase items loaded right now.';
-    const opportunityLines = opportunityRows.slice(0, 5).map((o: any) => `- ${o.title}${o.type ? ` [${o.type}]` : ''}${o.location ? ` — ${o.location}` : ''}`).join('\n') || '- No opportunities loaded right now.';
+    const showcaseLines = showcaseRows.slice(0, 5).map((p: any) => `- ${p.title} (${p.category || 'Project'})${p.status ? ` ΓÇö ${p.status}` : ''}`).join('\n') || '- No public showcase items loaded right now.';
+    const opportunityLines = opportunityRows.slice(0, 5).map((o: any) => `- ${o.title}${o.type ? ` [${o.type}]` : ''}${o.location ? ` ΓÇö ${o.location}` : ''}`).join('\n') || '- No opportunities loaded right now.';
     const contactEmail = (settings as any).contactConfig?.supportEmail || (settings as any).site?.supportEmail || 'support@ideabridge.com';
     const whatsapp = (settings as any).contactConfig?.whatsappNumber || (settings as any).site?.whatsappNumber || '';
     const paymentNote = 'Payments are planned to be available from 5 May 2027 (as currently configured by IdeaBridge).';
@@ -5463,7 +5463,7 @@ app.post('/api/ai/research', async (req: Request, res: Response) => {
     const paperContext = papers
       .map(
         (p: any, i: number) =>
-          `[${i + 1}] ${p.title} (${p.year}) â€” ${p.authors.slice(0, 3).join(', ')} â€” ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
+          `[${i + 1}] ${p.title} (${p.year}) ├óΓé¼ΓÇ¥ ${p.authors.slice(0, 3).join(', ')} ├óΓé¼ΓÇ¥ ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
       )
       .join('\n');
 
@@ -5643,7 +5643,7 @@ app.post('/api/ai/project-summary', async (req: Request, res: Response) => {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
-        systemInstruction: 'Produce a clean, accurate plain-text summary of the userâ€™s exact answers without inventing new requirements.',
+        systemInstruction: 'Produce a clean, accurate plain-text summary of the user├óΓé¼Γäós exact answers without inventing new requirements.',
       },
     });
 
@@ -5690,12 +5690,7 @@ function buildTemplatePptDeck(topic: string, audience: string, targetCount: numb
     const n = slides.length + 1;
     slides.push({ slideNumber: n, heading: `Additional Insight ${n}`, bullets: [`Key point for ${safeTopic}`, 'Supporting detail', 'Actionable takeaway'], visualCue: 'Simple infographic', speakerNotes: 'Add supporting detail.' });
   }
-  return {
-    title: safeTopic,
-    subtitle: `Prepared for ${safeAudience}`,
-    slideCount: slides.length,
-    slides,
-  };
+  return { title: safeTopic, subtitle: `Prepared for ${safeAudience}`, slideCount: slides.length, slides };
 }
 
 app.post('/api/ai/ppt-outline', async (req: Request, res: Response) => {
@@ -6000,7 +5995,7 @@ app.post('/api/ai/rankholder/practice', async (req: Request, res: Response) => {
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
-        contents: `Evaluate the candidate's response for independent practice (${company} style â€” ${jobRole}, Module: ${module}${subTrack ? `, Focus: ${subTrack}` : ''}):
+        contents: `Evaluate the candidate's response for independent practice (${company} style ├óΓé¼ΓÇ¥ ${jobRole}, Module: ${module}${subTrack ? `, Focus: ${subTrack}` : ''}):
 Question: ${question}
 Candidate Answer: ${userAnswer}`,
         config: {
@@ -6181,7 +6176,7 @@ app.post('/api/call-bookings', async (req: Request, res: Response) => {
       referenceId: inserted[0].id,
       referenceCode: bookingCode,
       personName: fullName,
-      summary: `${callTopic} Â· ${preferredDate} (${preferredTimeSlot}) via ${meetingMode}`,
+      summary: `${callTopic} ├é┬╖ ${preferredDate} (${preferredTimeSlot}) via ${meetingMode}`,
       isRead: false,
     });
 
@@ -6797,7 +6792,7 @@ app.put('/api/admin/inquiries/:id', requireAdmin2FA('ADMIN_INQUIRY_UPDATE'), asy
         .limit(1);
 
       if (existingProj.length === 0) {
-        const isFree = eligibilityStatus === 'Approved Free (â‚¹0)';
+        const isFree = eligibilityStatus === 'Approved Free (├óΓÇÜ┬╣0)';
         const totalInr = isFree ? 0 : customPriceInr > 0 ? customPriceInr : inq.calculatedPriceInr || 900;
         const projCode = `IB-PRJ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
