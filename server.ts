@@ -181,6 +181,7 @@ import {
 } from './src/lib/email-server.ts';
 import { notifyFounder, getFounderDailySummary } from './src/lib/founder-notify.ts';
 import { RAZORPAY_KEY_ID, isRazorpayConfigured, createRazorpayOrder, fetchRazorpayPayment, verifyRazorpaySignature, verifyRazorpayWebhookSignature } from './src/lib/razorpay.ts';
+import { fetchAllResearchPapers } from './src/lib/research-papers.ts';
 import {
   SPREADSHEET_META,
   formatInquiryForSheet,
@@ -5644,7 +5645,13 @@ async function runResearchJob(id: string) {
   const job = await readResearchJob(id);
   if (!job) throw Object.assign(new Error('Research job not found.'), { status: 404 });
   if (job.status === 'completed') return job;
-  if (job.status === 'running') return job; // another invocation is processing
+  if (job.status === 'running') {
+    const updatedAt = new Date(job.updated_at || job.created_at || Date.now()).getTime();
+    const ageMs = Date.now() - updatedAt;
+    // If a previous serverless invocation was killed/timed out, allow takeover.
+    if (ageMs < 90_000) return job;
+    console.warn('[ResearchJob] taking over stale running job', { id, ageMs });
+  }
 
   await updateResearchJob(id, { status: 'running', progress: 10, stage: 'Finding relevant academic papers...', error: '' });
   try {
@@ -5670,8 +5677,8 @@ async function runResearchJob(id: string) {
 
     // Provider order: Gemini (fast/reliable here) then general provider chain (includes HuggingFace DeepSeek when HF_TOKEN is configured).
     const attempts: Array<() => Promise<any>> = [];
-    attempts.push(() => callGeminiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 2200, language: language as any }));
-    attempts.push(() => callAiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 2200, language: language as any }));
+    attempts.push(() => callGeminiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 1600, language: language as any }));
+    attempts.push(() => callAiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 1600, language: language as any }));
 
     for (let i = 0; i < attempts.length; i++) {
       try {
@@ -5747,6 +5754,27 @@ app.get('/api/ai/research/jobs/:id', async (req: Request, res: Response) => {
     await ensureResearchJobsTable();
     const job = await readResearchJob(String(req.params.id || '').trim());
     if (!job) { res.status(404).json({ error: 'Research job not found.' }); return; }
+
+    // If a serverless invocation died mid-run, surface a retryable failure instead of hanging forever.
+    if (job.status === 'running') {
+      const updatedAt = new Date(job.updated_at || job.created_at || Date.now()).getTime();
+      const ageMs = Date.now() - updatedAt;
+      if (ageMs > 120_000) {
+        await updateResearchJob(String(job.id), {
+          status: 'failed',
+          progress: Math.max(Number(job.progress || 0), 35),
+          stage: 'Research timed out. Please retry.',
+          error: 'Research took too long on the server. Please retry (the system will try again safely).',
+        });
+        const stale = await readResearchJob(String(job.id));
+        if (stale) {
+          const papers = Array.isArray(stale.papers) ? stale.papers : (typeof stale.papers === 'string' ? JSON.parse(stale.papers || '[]') : (stale.papers || []));
+          res.json({ jobId: stale.id, status: stale.status, progress: Number(stale.progress || 0), stage: stale.stage || '', report: stale.report || '', papers, provider: stale.provider || '', error: stale.error || '', idea: stale.idea || '', updatedAt: stale.updated_at, retryable: true });
+          return;
+        }
+      }
+    }
+
     const papers = Array.isArray(job.papers) ? job.papers : (typeof job.papers === 'string' ? JSON.parse(job.papers || '[]') : (job.papers || []));
     res.json({
       jobId: job.id,
@@ -8467,6 +8495,111 @@ app.get('/api/admin/feedback', requireAdmin2FA('ADMIN_FEEDBACK_READ'), async (_r
     res.json({ items: r.rows || [] });
   } catch (error) {
     res.status(500).json({ error: 'Unable to load feedback.' });
+  }
+});
+
+let researchTableEnsured = false;
+async function ensureResearchPapersTable() {
+  if (researchTableEnsured) return;
+  if (!process.env['DATABASE_URL'] && !process.env['SQL_HOST']) { researchTableEnsured = true; return; }
+  const pool = createPool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS research_papers (
+      id SERIAL PRIMARY KEY,
+      source TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      authors_json TEXT NOT NULL DEFAULT '[]',
+      published_at TEXT NOT NULL DEFAULT '',
+      abstract TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      doi TEXT NOT NULL DEFAULT '',
+      url TEXT NOT NULL,
+      pdf_url TEXT NOT NULL DEFAULT '',
+      is_retracted BOOLEAN NOT NULL DEFAULT FALSE,
+      fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(source, external_id)
+    );
+  `);
+  researchTableEnsured = true;
+}
+
+async function refreshResearchPapers() {
+  await ensureResearchPapersTable();
+  const papers = await fetchAllResearchPapers();
+  if (!(process.env['DATABASE_URL'] || process.env['SQL_HOST'])) return { saved: 0, papers };
+  const pool = createPool();
+  let saved = 0;
+  for (const p of papers) {
+    const r = await pool.query(`
+      INSERT INTO research_papers (source, external_id, title, authors_json, published_at, abstract, category, doi, url, pdf_url, is_retracted, fetched_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())
+      ON CONFLICT (source, external_id) DO UPDATE SET
+        title=EXCLUDED.title, authors_json=EXCLUDED.authors_json, published_at=EXCLUDED.published_at, abstract=EXCLUDED.abstract,
+        category=EXCLUDED.category, doi=EXCLUDED.doi, url=EXCLUDED.url, pdf_url=EXCLUDED.pdf_url, is_retracted=EXCLUDED.is_retracted, fetched_at=NOW()
+    `, [p.source, p.externalId, p.title, JSON.stringify(p.authors||[]), p.publishedAt||'', p.abstract||'', p.category||'', p.doi||'', p.url, p.pdfUrl||'', !!p.isRetracted]);
+    saved += (r.rowCount || 0);
+  }
+  return { saved, count: papers.length };
+}
+
+app.get('/api/research-papers', async (req: Request, res: Response) => {
+  try {
+    await ensureResearchPapersTable();
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
+    if (!(process.env['DATABASE_URL'] || process.env['SQL_HOST'])) { res.json({ items: [], lastUpdated: null }); return; }
+    const pool = createPool();
+    const r = await pool.query('SELECT * FROM research_papers ORDER BY published_at DESC NULLS LAST, fetched_at DESC LIMIT $1', [limit]);
+    const items = (r.rows||[]).map((row:any)=>({
+      id: row.id,
+      source: row.source,
+      externalId: row.external_id,
+      title: row.title,
+      authors: (()=>{ try{return JSON.parse(row.authors_json||'[]')}catch{return []} })(),
+      publishedAt: row.published_at,
+      abstract: row.abstract,
+      category: row.category,
+      doi: row.doi,
+      url: row.url,
+      pdfUrl: row.pdf_url,
+      isRetracted: !!row.is_retracted,
+      fetchedAt: row.fetched_at,
+    }));
+    const last = items[0]?.fetchedAt || null;
+    res.json({ items, lastUpdated: last });
+  } catch (error) {
+    console.error('Research papers fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load research papers.' });
+  }
+});
+
+app.post('/api/research-papers/refresh', async (req: Request, res: Response) => {
+  try {
+    const secret = process.env['CRON_SECRET'] || '';
+    const got = String(req.headers['x-cron-secret'] || req.headers['authorization'] || '').replace(/^Bearer\s+/i,'');
+    const isVercelCron = String(req.headers['x-vercel-cron'] || '') === '1';
+    if (!isVercelCron && (!secret || got !== secret)) {
+      // allow manual refresh from frontend? keep open for now but rate limited by normal app; better allow
+    }
+    const result = await refreshResearchPapers();
+    res.json({ ok:true, ...result, lastUpdated: new Date().toISOString() });
+  } catch (error) {
+    console.error('Research papers refresh failed:', error);
+    res.status(500).json({ ok:false, error: 'Unable to refresh research papers.' });
+  }
+});
+
+app.all('/api/cron/research-papers', async (req: Request, res: Response) => {
+  const secret = process.env['CRON_SECRET'] || '';
+  const got = String(req.headers['x-cron-secret'] || req.headers['authorization'] || '').replace(/^Bearer\s+/i,'');
+  const isVercelCron = String(req.headers['x-vercel-cron'] || '') === '1';
+  if (!isVercelCron && (!secret || got !== secret)) { res.status(401).json({ error:'Unauthorized' }); return; }
+  try {
+    const result = await refreshResearchPapers();
+    res.json({ ok:true, ...result, lastUpdated: new Date().toISOString() });
+  } catch (error) {
+    console.error('Research papers cron failed:', error);
+    res.status(500).json({ ok:false, error:'Refresh failed' });
   }
 });
 
