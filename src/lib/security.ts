@@ -240,7 +240,7 @@ export interface AuthenticatedActor {
   fullName: string;
   role: 'admin' | 'member' | 'user';
   isAdmin: boolean;
-  authProvider: 'firebase' | 'linkedin';
+  authProvider: 'firebase' | 'linkedin' | 'supabase';
   firebaseToken?: DecodedIdToken;
   profile?: typeof profiles.$inferSelect;
   linkedinUser?: any;
@@ -256,8 +256,59 @@ function isAdminEmail(email?: string): boolean {
   return Boolean(n && ADMIN_EMAILS.includes(n));
 }
 
+async function trySupabaseBearerActor(token: string): Promise<AuthenticatedActor | null> {
+  try {
+    const { getSupabaseAdmin, isSupabaseStorageConfigured } = await import('./supabase-storage.ts');
+    // Supabase Auth verification requires URL+service key (same project config used by storage).
+    if (!isSupabaseStorageConfigured()) return null;
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return null;
+    const user = data.user;
+    const email = String(user.email || '').toLowerCase();
+    const uid = String(user.id || '').trim();
+    if (!uid) return null;
+
+    // Map/create profile record for Supabase-authenticated user (additive, preserves existing Firebase profiles).
+    let existing = await db.select().from(profiles).where(eq(profiles.uid, uid)).limit(1);
+    if (existing.length === 0 && email) {
+      const byEmail = await db.select().from(profiles).where(eq(profiles.email, email)).limit(1);
+      if (byEmail[0]) {
+        // Link existing profile by email to Supabase uid without deleting data.
+        const patched = await db.update(profiles).set({ uid, updatedAt: new Date() }).where(eq(profiles.id, byEmail[0].id)).returning();
+        existing = patched.length ? patched : byEmail;
+      }
+    }
+    if (existing.length === 0) {
+      const inserted = await db.insert(profiles).values({
+        uid,
+        email,
+        fullName: String((user.user_metadata as any)?.full_name || (user.user_metadata as any)?.name || '').slice(0, 160),
+        role: isAdminEmail(email) ? 'admin' : 'user',
+      }).returning();
+      existing = inserted;
+    }
+
+    const profile = existing[0];
+    const isAdmin = profile?.role === 'admin' || isAdminEmail(email);
+    return {
+      actorId: `sb:${uid}`,
+      uid,
+      linkedinSub: '',
+      email,
+      fullName: profile?.fullName || String((user.user_metadata as any)?.full_name || (user.user_metadata as any)?.name || 'Member'),
+      role: isAdmin ? 'admin' : 'user',
+      isAdmin,
+      authProvider: 'supabase',
+      profile,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getAuthenticatedActor(req: Request): Promise<AuthenticatedActor | null> {
-  // 1. Try Firebase Bearer Token
+  // 1. Try Bearer Token (Firebase first for backward compatibility, then Supabase Auth)
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice('Bearer '.length).trim();
@@ -285,7 +336,9 @@ export async function getAuthenticatedActor(req: Request): Promise<Authenticated
           profile,
         };
       } catch {
-        // Invalid Firebase token; do not fall through silently if Bearer was explicitly provided
+        // Fallback: Supabase Auth JWT (migration path). No existing Firebase behavior removed.
+        const sbActor = await trySupabaseBearerActor(token);
+        if (sbActor) return sbActor;
         return null;
       }
     }
