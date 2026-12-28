@@ -57,6 +57,7 @@ interface ChatMessage {
   text: string;
   timestamp: string;
   provider?: string;
+  streaming?: boolean;
 }
 
 interface AcademicPaper {
@@ -1045,35 +1046,118 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       setMessages(nextMessages);
     }
     setChatBusy(true);
+    setChatError('');
+    const assistantId = `a-${Date.now()}`;
+    const startedAt = performance.now();
+    let firstTokenMs: number | null = null;
+    let streamedText = '';
+    let streamedProvider: string | undefined;
+    let placeholderAdded = false;
+
+    const ensurePlaceholder = () => {
+      if (placeholderAdded) return;
+      placeholderAdded = true;
+      const assistantMsg: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        text: '',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        streaming: true,
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+    };
+
+    const updatePlaceholder = (text: string, provider?: string, streaming = true) => {
+      setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text, provider: provider || m.provider, streaming } : m)));
+    };
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 60000);
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: prompt,
-          language: chatLang,
-          mode: 'chat',
-          sessionId,
-          history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
-        }),
-      }).finally(() => clearTimeout(timeout));
-      const data: any = await safeJson(res);
-      if (!res.ok) throw new Error(data?.error || 'BridgeMate AI service unavailable.');
+      const timeout = setTimeout(() => controller.abort(), 90000);
+      try {
+        const res = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            message: prompt,
+            language: chatLang,
+            mode: 'chat',
+            sessionId,
+            stream: true,
+            history: nextMessages.slice(-12).map((m) => ({ role: m.role, content: m.text })),
+          }),
+        });
 
-            const replyText = String(data.reply || '').trim();
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok) {
+          const data: any = await safeJson(res);
+          throw new Error(data?.error || 'BridgeMate AI service unavailable.');
+        }
+
+        if (contentType.includes('text/event-stream') && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let done = false;
+          while (!done) {
+            const { value, done: readerDone } = await reader.read();
+            done = readerDone;
+            buffer += decoder.decode(value || new Uint8Array(), { stream: !readerDone });
+            const parts = buffer.split(/\r?\n\r?\n/);
+            buffer = parts.pop() || '';
+            for (const part of parts) {
+              const lines = part.split(/\r?\n/).filter((l) => l.startsWith('data:'));
+              if (!lines.length) continue;
+              const dataStr = lines.map((l) => l.replace(/^data:\s?/, '')).join('\n').trim();
+              if (!dataStr || dataStr === '[DONE]') continue;
+              let evt: any = null;
+              try { evt = JSON.parse(dataStr); } catch { continue; }
+              if (evt?.error) throw new Error(String(evt.error));
+              if (evt?.delta) {
+                if (firstTokenMs == null) firstTokenMs = Math.round(performance.now() - startedAt);
+                streamedText += String(evt.delta);
+                streamedProvider = evt.provider || streamedProvider || 'gemini';
+                ensurePlaceholder();
+                updatePlaceholder(streamedText, streamedProvider, true);
+              }
+              if (evt?.done) {
+                if (evt?.reply && !streamedText) streamedText = String(evt.reply);
+                if (evt?.provider) streamedProvider = evt.provider;
+              }
+            }
+          }
+          if (buffer.trim()) {
+            const lines = buffer.split(/\r?\n/).filter((l) => l.startsWith('data:'));
+            const dataStr = lines.map((l) => l.replace(/^data:\s?/, '')).join('\n').trim();
+            if (dataStr) {
+              try {
+                const evt: any = JSON.parse(dataStr);
+                if (evt?.delta) { streamedText += String(evt.delta); ensurePlaceholder(); }
+                if (evt?.reply && !streamedText) streamedText = String(evt.reply);
+                if (evt?.provider) streamedProvider = evt.provider;
+              } catch {}
+            }
+          }
+        } else {
+          const data: any = await safeJson(res);
+          streamedText = String(data?.reply || '').trim();
+          streamedProvider = data?.provider;
+          if (!streamedText) throw new Error('BridgeMate returned an empty response.');
+          if (firstTokenMs == null) firstTokenMs = Math.round(performance.now() - startedAt);
+          ensurePlaceholder();
+          updatePlaceholder(streamedText, streamedProvider, false);
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      const replyText = streamedText.trim();
       if (!replyText) throw new Error('BridgeMate returned an empty response.');
-      const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: replyText,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        provider: data.provider,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+      if (firstTokenMs == null) firstTokenMs = Math.round(performance.now() - startedAt);
+      ensurePlaceholder();
+      updatePlaceholder(replyText, streamedProvider, false);
+      console.info('[BridgeMate] response metrics', { firstTokenMs, totalMs: Math.round(performance.now() - startedAt) });
       speakText(replyText, () => {
         if (fromVoice && voiceActiveRef.current && voiceSpeakRef.current) {
           startVoiceListeningRef.current();
@@ -1085,6 +1169,9 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
         ? 'BridgeMate took too long to respond. Please try again.'
         : (err instanceof Error ? err.message : 'Unable to connect to BridgeMate.');
       setChatError(message);
+      if (placeholderAdded) {
+        setMessages((prev) => prev.filter((m) => !(m.id === assistantId && !m.text.trim())));
+      }
       if (fromVoice) {
         setVoiceError(message);
         voiceActiveRef.current = false;
@@ -1955,10 +2042,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         </span>
                       </div>
                     ))}
-                    {chatBusy && (
+                    {chatBusy && !messages.some((m) => m.role === 'assistant' && m.streaming && m.text.trim()) && (
                       <div className="flex items-center gap-2 text-xs text-[#0F766E] bg-white border border-[#DCE3EE] rounded-xl px-3.5 py-2.5 max-w-[220px]">
                         <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
-                        <span>BridgeMate is thinking...</span>
+                        <span>Thinking...</span>
                       </div>
                     )}
                     <div ref={chatEndRef} />
@@ -1994,7 +2081,19 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       </div>
                     </div>
                     {chatError && (
-                      <p className="text-xs text-red-600 px-1">{chatError}</p>
+                      <div className="px-1 space-y-1">
+                        <p className="text-xs text-red-600">{chatError}</p>
+                        {(lastUserPrompt || messages.some((m) => m.role === 'user')) && (
+                          <button
+                            type="button"
+                            onClick={() => void sendChatMessage(lastUserPrompt || (messages.filter((m) => m.role === 'user').slice(-1)[0]?.text || ''), { regenerate: true })}
+                            disabled={chatBusy}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] border border-[#FCA5A5] bg-white text-red-600 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Retry
+                          </button>
+                        )}
+                      </div>
                     )}
                     <form
                       onSubmit={(e) => {
@@ -2186,10 +2285,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       {listening && !voiceInterim && (
                         <p className="text-[11px] text-[#64748B]">Listening… start speaking now.</p>
                       )}
-                      {chatBusy && (
+                      {chatBusy && !(messages.length > 0 && messages[messages.length - 1].role === 'assistant') && (
                         <p className="text-[11px] text-[#0F766E] flex items-center gap-1.5">
                           <RefreshCw className="w-3 h-3 animate-spin" />
-                          BridgeMate is preparing your answer…
+                          BridgeMate is preparing your answer...
                         </p>
                       )}
                     </div>

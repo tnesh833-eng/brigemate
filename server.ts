@@ -160,8 +160,10 @@ import {
 import { getGeminiClient } from './src/lib/gemini-server.ts';
 import {
   callAiCompletion,
+  callGeminiCompletion,
   getLatestAcademicPapers,
   searchAcademicPapers,
+  streamGeminiCompletion,
 } from './src/lib/ai-assistant-server.ts';
 
 type AcademicPaper = any;
@@ -203,15 +205,86 @@ try {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use((_req: Request, res: Response, next: NextFunction) => {
+app.disable('x-powered-by');
+
+// Global security headers (API + server-rendered responses). Static assets on Vercel
+// also receive headers via vercel.json. Keep CSP compatible with existing app deps.
+app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=(self)');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  // HSTS: enforce HTTPS (safe on Vercel/production; browsers ignore on localhost http).
+  if (process.env.NODE_ENV === 'production' || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+
+  const csp = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+    "img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com https://apis.google.com https://www.gstatic.com https://checkout.razorpay.com",
+    "connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https://api-inference.huggingface.co https://router.huggingface.co https://generativelanguage.googleapis.com https://api.openai.com https://api.groq.com https://*.supabase.co https://*.googleapis.com https://*.firebaseio.com https://*.firebaseinstallations.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://api.razorpay.com https://export.arxiv.org",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://checkout.razorpay.com",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "media-src 'self' data: blob: https:",
+  ].join('; ');
+  res.setHeader('Content-Security-Policy', csp);
   next();
 });
 app.use(cookieParser());
-app.use(express.json({ limit: '6mb', verify: (req: any, _res, buf) => { req.rawBody = buf?.toString('utf8') || ''; } }));
+app.use(express.json({ limit: '2mb', verify: (req: any, _res, buf) => { req.rawBody = buf?.toString('utf8') || ''; } }));
+
+// Basic abuse protection / rate limiting for sensitive API endpoints.
+// (Cloudflare WAF/rate limiting should also be configured at edge; this is app-level defense-in-depth.)
+const __rateLimitMap = new Map<string, number[]>();
+function __checkRateLimit(key: string, maxRequests = 20, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const timestamps = (__rateLimitMap.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (timestamps.length >= maxRequests) return false;
+  timestamps.push(now);
+  __rateLimitMap.set(key, timestamps);
+  return true;
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const pathName = req.path || '';
+  if (!pathName.startsWith('/api/')) return next();
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+
+  const ip = String(req.ip || req.headers['x-forwarded-for'] || 'unknown').split(',')[0].trim() || 'unknown';
+  const p = pathName.toLowerCase();
+
+  let bucket = 'api-write';
+  let max = 60;
+  let windowMs = 60_000;
+
+  if (p.startsWith('/api/auth') || p.includes('login') || p.includes('register') || p.includes('verify')) {
+    bucket = 'auth'; max = 20; windowMs = 60_000;
+  } else if (p.startsWith('/api/admin')) {
+    bucket = 'admin'; max = 60; windowMs = 60_000;
+  } else if (p.startsWith('/api/ai')) {
+    bucket = 'ai'; max = 25; windowMs = 60_000;
+  } else if (p.includes('inquir') || p.includes('contact') || p.includes('book') || p.includes('showcase') || p.includes('project-requirement') || p.includes('upload')) {
+    bucket = 'sensitive-write'; max = 20; windowMs = 60_000;
+  }
+
+  const key = `${bucket}:${ip}`;
+  if (!__checkRateLimit(key, max, windowMs)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+    return;
+  }
+  next();
+});
 
 let paymentTableEnsured = false;
 async function ensurePaymentTransactionsTable() {
@@ -4184,7 +4257,6 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Project name, category, a valid contact email, and short description (min 10 chars) are required.' });
       return;
     }
-    // Optional fields are handled safely (no hard failure for missing image/demo/linkedin).
     if (contactNumber && !isValidPhone(contactNumber)) {
       res.status(400).json({ error: 'Please enter a valid contact number.' });
       return;
@@ -4192,6 +4264,18 @@ app.post('/api/showcase', async (req: Request, res: Response) => {
     if (!displayName) {
       res.status(400).json({ error: 'Please enter the developer full name.' });
       return;
+    }
+    // Showcase requirements: image and live website URL required for submitted (non-draft) projects.
+    // Demo video/GitHub/docs remain optional. GitHub/docs are stored privately (not exposed in public DTO).
+    if (!isDraft) {
+      if (!projectImageUrl) {
+        res.status(400).json({ error: 'Project image is required.' });
+        return;
+      }
+      if (!demoUrl) {
+        res.status(400).json({ error: 'Live website/application URL is required.' });
+        return;
+      }
     }
 
     const creatorUserId = String(actor?.actorId || (viewer as any)?.linkedinSub || (viewer as any)?.sub || (viewer as any)?.uid || (viewer as any)?.id || '').trim();
@@ -5118,7 +5202,7 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
       return;
     }
 
-    const message = String(req.body?.message ?? '').trim();
+    const message = String(req.body?.message ?? '').trim().slice(0, 4000);
     const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : [];
     const requestedLangRaw = String(req.body?.language ?? 'en').toLowerCase();
     const requestedLang = (requestedLangRaw === 'ta' || requestedLangRaw === 'ta-latn' || requestedLangRaw === 'tanglish') ? (requestedLangRaw === 'tanglish' ? 'ta-latn' : requestedLangRaw) : 'en';
@@ -5126,6 +5210,10 @@ app.post(['/api/ai/bridgemate', '/api/ai/chat'], async (req: Request, res: Respo
     const mode = String(req.body?.mode ?? 'chat');
     const sessionId = getBridgeMateSessionId(req);
     if (!message) {
+      res.status(400).json({ error: 'Message is required.' });
+      return;
+    }
+    if (message.length < 1) {
       res.status(400).json({ error: 'Message is required.' });
       return;
     }
@@ -5224,7 +5312,65 @@ If asked about pricing not listed above, be transparent and direct user to the S
     merged.push({ role: 'user', content: message });
     const finalMessages = merged.slice(-16);
 
-    const completion = await callAiCompletion({
+    const wantsStream = Boolean(req.body?.stream) || String(req.headers.accept || '').includes('text/event-stream');
+
+    if (wantsStream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      // @ts-ignore
+      if (typeof (res as any).flushHeaders === 'function') (res as any).flushHeaders();
+
+      let full = '';
+      let modelUsed = process.env['GEMINI_MODEL']?.trim() || 'gemini-2.0-flash';
+      const startedAt = Date.now();
+      let firstDeltaAt: number | null = null;
+      try {
+        for await (const chunk of streamGeminiCompletion({
+          systemPrompt,
+          messages: finalMessages,
+          temperature: mode === 'code' ? 0.2 : 0.6,
+          maxTokens: 1400,
+          language: language as any,
+        })) {
+          if ((chunk as any).error) throw Object.assign(new Error((chunk as any).error), { status: (chunk as any).status || 500, code: (chunk as any).code });
+          if (chunk.model) modelUsed = chunk.model;
+          if (chunk.delta) {
+            if (firstDeltaAt == null) firstDeltaAt = Date.now();
+            full += chunk.delta;
+            res.write(`data: ${JSON.stringify({ delta: chunk.delta, model: modelUsed })}\n\n`);
+          }
+          if ((chunk as any).done) break;
+        }
+        const safeReply = full.trim();
+        if (!safeReply) {
+          throw Object.assign(new Error('BridgeMate returned an empty response.'), { status: 502, code: 'empty_response', provider: 'gemini' });
+        }
+        bridgeMateSessionMemory.set(sessionId, {
+          at: now,
+          messages: [...finalMessages.slice(-14), { role: 'assistant', content: safeReply }].slice(-16) as any,
+        });
+        res.write(`data: ${JSON.stringify({ done: true, reply: safeReply, provider: 'gemini', model: modelUsed, language, sessionId, metrics: { firstTokenMs: firstDeltaAt ? (firstDeltaAt - startedAt) : null, totalMs: Date.now() - startedAt } })}\n\n`);
+        res.end();
+        return;
+      } catch (streamErr: any) {
+        console.error('BridgeMate Gemini stream error:', { message: streamErr?.message, status: streamErr?.status, code: streamErr?.code, provider: 'gemini' });
+        if (!res.writableEnded) {
+          const status = Number(streamErr?.status) >= 400 ? Number(streamErr.status) : 500;
+          const isRate = status === 429 || /rate|quota|limit/i.test(String(streamErr?.code || '') + ' ' + String(streamErr?.message || ''));
+          const msg = isRate
+            ? 'Gemini rate limit reached. Please wait a moment and tap Retry.'
+            : (String(streamErr?.message || '').trim() || 'BridgeMate could not get a response from Gemini. Please try again.');
+          res.write(`data: ${JSON.stringify({ error: msg, errorCode: streamErr?.code || (isRate ? 'rate_limit' : 'ai_error'), errorStatus: status, provider: 'gemini', retryable: true })}\n\n`);
+          res.end();
+        }
+        return;
+      }
+    }
+
+    // Non-stream fallback (compatibility) - Gemini only for BridgeMate chatbot
+    const completion = await callGeminiCompletion({
       systemPrompt,
       messages: finalMessages,
       temperature: mode === 'code' ? 0.2 : 0.6,
