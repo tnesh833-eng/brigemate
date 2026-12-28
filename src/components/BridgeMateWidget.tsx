@@ -79,7 +79,13 @@ interface TaskItem {
   priority: 'High' | 'Medium' | 'Low';
   category: string;
   status: 'To Do' | 'In Progress' | 'Completed';
+  assignee?: string;
+  dueAt?: string | null;
+  reminderAt?: string | null;
+  completedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
+  deleted?: boolean;
 }
 
 interface WebsiteIntakeData {
@@ -594,6 +600,8 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const [researchPapers, setResearchPapers] = useState<AcademicPaper[]>([]);
   const [researchBusy, setResearchBusy] = useState(false);
   const [researchError, setResearchError] = useState('');
+  const [researchStage, setResearchStage] = useState('');
+  const [researchProgress, setResearchProgress] = useState(0);
 
   // Research Papers state (arXiv API — live daily feed + search)
   const [paperQuery, setPaperQuery] = useState('');
@@ -607,6 +615,13 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
   // Task Automation Engine state (persisted on device)
   const [tasks, setTasks] = useState<TaskItem[]>(() => loadStoredTasks());
+  const [proposedTasks, setProposedTasks] = useState<TaskItem[]>([]);
+  const [taskSyncStatus, setTaskSyncStatus] = useState<'saved'|'syncing'|'synced'|'failed'|'offline'>('saved');
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTaskTitle, setEditingTaskTitle] = useState('');
+  const [editingTaskAssignee, setEditingTaskAssignee] = useState('');
+  const taskSyncTimerRef = useRef<number | null>(null);
+  const pendingTaskSyncRef = useRef(false);
   const [taskPrompt, setTaskPrompt] = useState('');
   const [taskGenerating, setTaskGenerating] = useState(false);
   const [taskError, setTaskError] = useState('');
@@ -692,6 +707,101 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     } catch {
       // ignore storage errors
     }
+  }, [tasks]);
+
+  const syncTasksToServer = async (tasksToSync: TaskItem[]) => {
+    try {
+      if (!navigator.onLine) { setTaskSyncStatus('offline'); pendingTaskSyncRef.current = true; return; }
+      setTaskSyncStatus('syncing');
+      const mod = await import('../lib/firebase');
+      const res = await mod.authFetch('/api/bridgemate/tasks/sync', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tasks: tasksToSync.map((t) => ({ ...t, clientTaskId: t.id })) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Sync failed');
+      if (Array.isArray(data?.tasks)) {
+        // merge server truth (keeps cross-device updates)
+        setTasks((prev) => {
+          const byId = new Map<string, TaskItem>();
+          for (const t of prev) byId.set(t.id, t);
+          for (const t of data.tasks as any[]) {
+            const id = String(t.id || '').trim();
+            if (!id) continue;
+            byId.set(id, {
+              id,
+              title: String(t.title || 'Task'),
+              description: String(t.description || ''),
+              priority: (t.priority === 'High' || t.priority === 'Low' ? t.priority : 'Medium'),
+              category: String(t.category || 'General'),
+              status: (t.status === 'Completed' || t.status === 'In Progress' ? t.status : 'To Do'),
+              assignee: String(t.assignee || ''),
+              dueAt: t.dueAt || null,
+              reminderAt: t.reminderAt || null,
+              completedAt: t.completedAt || null,
+              createdAt: String(t.createdAt || new Date().toISOString()),
+              updatedAt: String(t.updatedAt || t.createdAt || new Date().toISOString()),
+            });
+          }
+          return Array.from(byId.values()).sort((a,b)=>String(b.updatedAt||b.createdAt).localeCompare(String(a.updatedAt||a.createdAt)));
+        });
+      }
+      pendingTaskSyncRef.current = false;
+      setTaskSyncStatus('synced');
+    } catch {
+      pendingTaskSyncRef.current = true;
+      setTaskSyncStatus(navigator.onLine ? 'failed' : 'offline');
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const loadRemote = async () => {
+      try {
+        const mod: any = await import('../lib/firebase');
+        const token = mod.getIdToken ? await mod.getIdToken().catch(() => null) : (mod.auth?.currentUser ? await mod.auth.currentUser.getIdToken().catch(() => null) : null);
+        if (!token) { setTaskSyncStatus('saved'); return; }
+        if (!navigator.onLine) { setTaskSyncStatus('offline'); return; }
+        setTaskSyncStatus('syncing');
+        const res = await fetch('/api/bridgemate/tasks', { headers: { 'Authorization': `Bearer ${token}` } });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'Load failed');
+        if (Array.isArray(data?.tasks)) {
+          setTasks((prev) => {
+            const byId = new Map<string, TaskItem>();
+            for (const t of prev) byId.set(t.id, t);
+            for (const t of data.tasks as any[]) {
+              const id = String(t.id || '').trim(); if (!id) continue;
+              const incoming: TaskItem = { id, title: String(t.title || 'Task'), description: String(t.description || ''), priority: (t.priority === 'High' || t.priority === 'Low' ? t.priority : 'Medium'), category: String(t.category || 'General'), status: (t.status === 'Completed' || t.status === 'In Progress' ? t.status : 'To Do'), assignee: String(t.assignee || ''), dueAt: t.dueAt || null, reminderAt: t.reminderAt || null, completedAt: t.completedAt || null, createdAt: String(t.createdAt || new Date().toISOString()), updatedAt: String(t.updatedAt || t.createdAt || new Date().toISOString()) };
+              const existing = byId.get(id);
+              if (!existing || String(incoming.updatedAt||'') >= String(existing.updatedAt||existing.createdAt||'')) byId.set(id, incoming);
+            }
+            return Array.from(byId.values()).sort((a,b)=>String(b.updatedAt||b.createdAt).localeCompare(String(a.updatedAt||a.createdAt)));
+          });
+          setTaskSyncStatus('synced');
+        }
+      } catch {
+        setTaskSyncStatus(navigator.onLine ? 'failed' : 'offline');
+      }
+    };
+    void loadRemote();
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (taskSyncTimerRef.current) window.clearTimeout(taskSyncTimerRef.current);
+    taskSyncTimerRef.current = window.setTimeout(() => { void syncTasksToServer(tasks); }, 800);
+    return () => { if (taskSyncTimerRef.current) window.clearTimeout(taskSyncTimerRef.current); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, isOpen]);
+
+  useEffect(() => {
+    const onOnline = () => { if (pendingTaskSyncRef.current) void syncTasksToServer(tasks); else setTaskSyncStatus((s)=>s==='offline'?'saved':s); };
+    const onOffline = () => setTaskSyncStatus('offline');
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => { window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); };
   }, [tasks]);
 
   // Voice SpeechSynthesis
@@ -1331,35 +1441,79 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   };
 
   // ==========================================
-  // RESEARCH REPORT + LIVE PAPERS
+  // RESEARCH REPORT + LIVE PAPERS (async job + polling)
   // ==========================================
   const runResearch = async (topic: string, techStack: string, language: 'en' | 'ta' = chatLang): Promise<boolean> => {
     const cleanTopic = topic.trim();
     if (!cleanTopic || researchBusy) return false;
     setResearchBusy(true);
     setResearchError('');
+    setResearchStage('Starting research...');
+    setResearchProgress(5);
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 60000);
-      const res = await fetch('/api/ai/research', {
+      const createRes = await fetch('/api/ai/research/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          idea: cleanTopic,
-          techStack: techStack.trim(),
-          language,
-        }),
-      }).finally(() => clearTimeout(timeout));
-      const data: any = await safeJson(res);
-      if (!res.ok) throw new Error(data?.error || 'Failed to generate research report.');
-      setResearchReport(data?.report || 'No report generated.');
-      setResearchPapers(Array.isArray(data?.papers) ? data.papers : []);
-      return true;
+        body: JSON.stringify({ idea: cleanTopic, techStack: techStack.trim(), language }),
+      });
+      const createData: any = await safeJson(createRes);
+      if (!createRes.ok || !createData?.jobId) {
+        throw new Error(createData?.error || 'Failed to start research job.');
+      }
+      const jobId = String(createData.jobId);
+      setResearchStage(String(createData.stage || 'Queued for research...'));
+      setResearchProgress(Number(createData.progress || 10));
+
+      // Trigger processing (client-driven step; safe on Vercel)
+      let runKickoffDone = false;
+      const triggerRun = async () => {
+        try {
+          const runRes = await fetch(`/api/ai/research/jobs/${encodeURIComponent(jobId)}/run`, { method: 'POST' });
+          // ignore non-ok here; polling will surface final state
+          if (runRes.ok) runKickoffDone = true;
+        } catch {
+          // polling/retry will handle
+        }
+      };
+      void triggerRun();
+
+      const started = Date.now();
+      const maxWaitMs = 180000; // 3 minutes total
+      let lastStage = '';
+      while (Date.now() - started < maxWaitMs) {
+        await sleep(2000);
+        const statusRes = await fetch(`/api/ai/research/jobs/${encodeURIComponent(jobId)}`, { cache: 'no-store' as any });
+        const data: any = await safeJson(statusRes);
+        if (!statusRes.ok) throw new Error(data?.error || 'Failed to check research status.');
+
+        const status = String(data?.status || '');
+        const stage = String(data?.stage || 'Research in progress...');
+        const progress = Math.max(0, Math.min(100, Number(data?.progress || 0)));
+        setResearchStage(stage);
+        setResearchProgress(progress);
+        if (Array.isArray(data?.papers)) setResearchPapers(data.papers);
+
+        if (status === 'completed') {
+          setResearchReport(String(data?.report || 'No report generated.'));
+          setResearchPapers(Array.isArray(data?.papers) ? data.papers : []);
+          setResearchStage('Research report ready.');
+          setResearchProgress(100);
+          return true;
+        }
+        if (status === 'failed') {
+          throw new Error(String(data?.error || 'Unable to generate project research report.'));
+        }
+
+        // If still queued/running for a while, nudge run endpoint again (idempotent server-side)
+        if (!runKickoffDone || (stage === lastStage && (Date.now() - started) > 15000)) {
+          void triggerRun();
+        }
+        lastStage = stage;
+      }
+      throw new Error('Research is taking longer than expected. Please try again (the job can be retried).');
     } catch (err) {
-      const msg = err instanceof Error && err.name === 'AbortError'
-        ? 'Research took too long (60s). Please try a shorter topic or try again.'
-        : (err instanceof Error ? err.message : 'Unable to analyze research concept.');
+      const msg = err instanceof Error ? err.message : 'Unable to analyze research concept.';
       setResearchError(msg);
       return false;
     } finally {
@@ -1467,6 +1621,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to generate task automation plan.');
       if (Array.isArray(data.tasks)) {
+        const nowIso = new Date().toISOString();
         const newTasks: TaskItem[] = data.tasks.map((t: Record<string, string>, idx: number) => ({
           id: `t-${Date.now()}-${idx}`,
           title: String(t.title || 'Task'),
@@ -1474,10 +1629,12 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
           priority: (t.priority === 'High' || t.priority === 'Medium' || t.priority === 'Low' ? t.priority : 'Medium') as 'High' | 'Medium' | 'Low',
           category: String(t.category || 'General'),
           status: 'To Do',
-          createdAt: 'Just now',
+          assignee: '',
+          createdAt: nowIso,
+          updatedAt: nowIso,
         }));
-        setTasks((prev) => [...newTasks, ...prev]);
-        notifyDevice('BridgeMate generated new tasks', `${newTasks.length} task(s) added for: ${cleanGoal}`);
+        setProposedTasks(newTasks);
+        setAutomationStatus(`${newTasks.length} AI task(s) proposed. Review and approve before saving.`);
         return newTasks;
       }
       return [];
@@ -1491,11 +1648,23 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
   const handleGenerateTasks = async () => {
     if (!taskPrompt.trim() || taskGenerating) return;
-    const created = await generateTasksForGoal(taskPrompt, taskCount);
-    if (created.length > 0) {
-      setTaskPrompt('');
-      setAutomationStatus(`${created.length} AI task(s) generated and auto-saved on this device.${notifyPermission === 'granted' ? ' Notification sent.' : ''}`);
-    }
+    await generateTasksForGoal(taskPrompt, taskCount);
+  };
+
+  const approveProposedTasks = () => {
+    if (proposedTasks.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const toSave = proposedTasks.map((t) => ({ ...t, updatedAt: nowIso }));
+    setTasks((prev) => [...toSave, ...prev]);
+    setProposedTasks([]);
+    setTaskPrompt('');
+    setAutomationStatus(`${toSave.length} AI task(s) saved. They will sync when you're signed in online.`);
+    if (notifyPermission === 'granted') notifyDevice('BridgeMate tasks saved', `${toSave.length} approved task(s) added.`);
+  };
+
+  const discardProposedTasks = () => {
+    setProposedTasks([]);
+    setAutomationStatus('Proposed AI tasks discarded.');
   };
 
   const addTaskFromCommand = (rawTitle: string): TaskItem | null => {
@@ -2365,7 +2534,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         </h3>
                       </div>
                       <span className="text-[11px] font-mono text-[#0F766E] font-semibold shrink-0">
-                        {tasks.filter((t) => t.status === 'Completed').length}/{tasks.length} Completed
+                        {tasks.filter((t) => !t.deleted && t.status === 'Completed').length}/{tasks.filter((t)=>!t.deleted).length} Completed
                       </span>
                     </div>
 
@@ -2411,13 +2580,36 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       </p>
                     )}
 
+                    {proposedTasks.length > 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-semibold text-amber-900">Proposed AI tasks (review before saving)</p>
+                          <span className="text-[10px] font-mono text-amber-800">{proposedTasks.length} draft</span>
+                        </div>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {proposedTasks.map((t) => (
+                            <div key={t.id} className="bg-white/80 border border-amber-200 rounded-lg px-2.5 py-2">
+                              <p className="text-[11px] font-semibold text-[#0F172A]">{t.title}</p>
+                              <p className="text-[10px] text-[#64748B] mt-0.5">{t.priority} · {t.category}</p>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" onClick={approveProposedTasks} className="px-3 py-1.5 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59] cursor-pointer">Approve & Save</button>
+                          <button type="button" onClick={discardProposedTasks} className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer">Discard</button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Device / System automation with explicit permissions */}
                     <div className="rounded-xl bg-[#F7F9FC] border border-[#DCE3EE] p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] font-semibold text-[#0F172A]">
                           Device Automation (runs with your permission on phone &amp; laptop)
                         </p>
-                        <span className="text-[10px] text-[#64748B] font-mono">Auto-saved offline</span>
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${taskSyncStatus==='synced'?'text-emerald-700 bg-emerald-50 border-emerald-200':taskSyncStatus==='syncing'?'text-amber-700 bg-amber-50 border-amber-200':taskSyncStatus==='failed'?'text-red-700 bg-red-50 border-red-200':taskSyncStatus==='offline'?'text-slate-700 bg-slate-100 border-slate-200':'text-[#64748B] bg-white border-[#E2E8F0]'}`}>
+                          {taskSyncStatus==='synced'?'Synced':taskSyncStatus==='syncing'?'Syncing...':taskSyncStatus==='failed'?'Sync failed (saved locally)':taskSyncStatus==='offline'?'Offline (saved locally)':'Saved locally'}
+                        </span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         <button
@@ -2512,12 +2704,13 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
 
                   {/* Task List */}
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-                    {tasks.filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter)).length === 0 && (
+                    {tasks.filter((t) => !t.deleted).filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter)).length === 0 && (
                       <div className="text-center text-xs text-[#64748B] bg-white border border-dashed border-[#CBD5E1] rounded-xl p-6">
                         No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in Skydive mode.
                       </div>
                     )}
                     {tasks
+                      .filter((t) => !t.deleted)
                       .filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter))
                       .map((task) => (
                         <div
@@ -2538,6 +2731,8 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                                 {task.priority}
                               </span>
                               <span className="text-[10px] font-mono text-[#64748B]">{task.category}</span>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded border ${task.status==='Completed'?'bg-emerald-50 text-emerald-700 border-emerald-200':task.status==='In Progress'?'bg-blue-50 text-blue-700 border-blue-200':'bg-slate-50 text-slate-600 border-slate-200'}`}>{task.status}</span>
+                              {task.assignee ? <span className="text-[10px] text-[#0F766E]">@{task.assignee}</span> : null}
                               <span className="text-[10px] text-[#94A3B8]">· {task.createdAt}</span>
                             </div>
                             <h4
@@ -2554,13 +2749,46 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                const title = window.prompt('Edit task title', task.title);
+                                if (title === null) return;
+                                const assignee = window.prompt('Assign to (name or email, optional)', task.assignee || '');
+                                const now = new Date().toISOString();
+                                setTasks((prev) => prev.map((item) => item.id === task.id ? { ...item, title: title.trim() || item.title, assignee: (assignee || '').trim(), updatedAt: now } : item));
+                              }}
+                              className="p-1.5 rounded-lg border border-[#CBD5E1] bg-[#F7F9FC] text-[#64748B] hover:bg-[#EEF3F8] cursor-pointer"
+                              title="Edit / assign"
+                            >
+                              <Settings2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const now = new Date().toISOString();
                                 setTasks((prev) =>
                                   prev.map((item) =>
                                     item.id === task.id
-                                      ? {
-                                          ...item,
-                                          status: item.status === 'Completed' ? 'To Do' : 'Completed',
-                                        }
+                                      ? { ...item, status: item.status === 'In Progress' ? 'To Do' : 'In Progress', updatedAt: now }
+                                      : item
+                                  )
+                                );
+                              }}
+                              className={`p-1.5 rounded-lg border text-xs cursor-pointer ${
+                                task.status === 'In Progress'
+                                  ? 'bg-blue-50 text-blue-700 border-blue-300'
+                                  : 'bg-[#F7F9FC] text-[#64748B] border-[#CBD5E1] hover:bg-[#EEF3F8]'
+                              }`}
+                              title="Start / pause"
+                            >
+                              <Play className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const now = new Date().toISOString();
+                                setTasks((prev) =>
+                                  prev.map((item) =>
+                                    item.id === task.id
+                                      ? { ...item, status: item.status === 'Completed' ? 'To Do' : 'Completed', updatedAt: now, completedAt: item.status === 'Completed' ? null : now }
                                       : item
                                   )
                                 );
@@ -2570,13 +2798,17 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                                   : 'bg-[#F7F9FC] text-[#64748B] border-[#CBD5E1] hover:bg-[#EEF3F8]'
                               }`}
-                              title="Toggle status"
+                              title="Complete task"
                             >
                               <CheckCircle2 className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
-                              onClick={() => setTasks((prev) => prev.filter((item) => item.id !== task.id))}
+                              onClick={() => {
+                                if (!window.confirm('Delete this task?')) return;
+                                const now = new Date().toISOString();
+                                setTasks((prev) => prev.map((item) => item.id === task.id ? { ...item, deleted: true, updatedAt: now } : item));
+                              }}
                               className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                               title="Delete task"
                             >
@@ -2625,11 +2857,17 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       className="w-full py-2.5 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-50 transition-colors cursor-pointer flex items-center justify-center gap-2"
                     >
                       {researchBusy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                      <span>{researchBusy ? 'Deep Research in Progress...' : 'Deep Research & Generate Report'}</span>
+                      <span>{researchBusy ? `Deep Research in Progress... (${researchProgress}%)` : 'Deep Research & Generate Report'}</span>
                     </button>
                   </form>
 
-                  {researchError && <p className="text-xs text-red-600 px-1">{researchError}</p>}
+                  {researchBusy && researchStage && <p className="text-xs text-[#0F766E] px-1">{researchStage}</p>}
+                  {researchError && (
+                    <div className="px-1 space-y-1">
+                      <p className="text-xs text-red-600">{researchError}</p>
+                      <button type="button" onClick={() => void runResearch(researchTopic, researchTech)} className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] border border-[#FCA5A5] bg-white text-red-600 hover:bg-red-50"><RefreshCw className="w-3 h-3" />Retry</button>
+                    </div>
+                  )}
 
                   {/* Research Report Display */}
                   <div className="flex-1 overflow-y-auto bg-white border border-[#DCE3EE] rounded-xl p-4 shadow-xs">

@@ -82,6 +82,7 @@ import {
   videos,
   visitorLogs,
   websiteProjects,
+  bridgeMateTasks,
 } from './src/db/schema.ts';
 import {
   DEFAULT_AI_AGENT_SETTINGS,
@@ -5575,45 +5576,36 @@ app.get('/api/ai/papers', async (req: Request, res: Response) => {
   }
 });
 
-// Project Research Assistant Endpoint (with live verified papers)
-app.post('/api/ai/research', async (req: Request, res: Response) => {
-  const ip = req.ip || 'unknown';
-  if (!checkRateLimit(`research:${ip}`, 20, 60_000)) {
-    res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before starting another deep research report.' });
-    return;
-  }
+﻿// Project Research Assistant Endpoint (async jobs + polling, Vercel-safe)
+type ResearchJobStatus = 'queued' | 'running' | 'completed' | 'failed';
 
-  const idea = String(req.body?.idea ?? '').trim();
-  const techStack = String(req.body?.techStack ?? '').trim();
-  const language = String(req.body?.language ?? 'en').toLowerCase();
-  if (!idea) {
-    res.status(400).json({ error: 'Project idea or topic is required.' });
-    return;
-  }
+async function ensureResearchJobsTable() {
+  const pool = createPool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS research_jobs (
+      id TEXT PRIMARY KEY,
+      idea TEXT NOT NULL,
+      tech_stack TEXT NOT NULL DEFAULT '',
+      language TEXT NOT NULL DEFAULT 'en',
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress INTEGER NOT NULL DEFAULT 0,
+      stage TEXT NOT NULL DEFAULT 'Queued',
+      report TEXT NOT NULL DEFAULT '',
+      papers JSONB NOT NULL DEFAULT '[]'::jsonb,
+      provider TEXT NOT NULL DEFAULT '',
+      error TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS research_jobs_updated_at_idx ON research_jobs (updated_at DESC);
+  `);
+}
 
-  try {
-    const stopWords = new Set([
-      'the', 'and', 'for', 'with', 'using', 'build', 'create', 'make', 'project', 'system',
-      'app', 'application', 'website', 'based', 'from', 'that', 'this', 'into', 'about', 'idea',
-    ]);
-    const keywords = idea
-      .replace(/[^a-zA-Z0-9\s-]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase()))
-      .slice(0, 6)
-      .join(' ');
-    const paperPromise = searchAcademicPapers(keywords || idea.slice(0, 120), 5).catch(() => ({ papers: [] as AcademicPaper[] } as any));
-
-    const papersResult: any = await paperPromise;
-    const papers: AcademicPaper[] = Array.isArray(papersResult?.papers) ? papersResult.papers : (Array.isArray(papersResult) ? papersResult : []);
-    const paperContext = papers
-      .map(
-        (p: any, i: number) =>
-          `[${i + 1}] ${p.title} (${p.year}) ├óΓé¼ΓÇ¥ ${p.authors.slice(0, 3).join(', ')} ├óΓé¼ΓÇ¥ ${p.journalOrCategory}. Abstract: ${p.abstract.slice(0, 260)}`,
-      )
-      .join('\n');
-
-    const prompt = `Perform a deep, rigorous engineering and academic research analysis for the following project idea:
+function buildResearchPrompt(idea: string, techStack: string, language: string, papers: any[]) {
+  const paperContext = papers
+    .map((p: any, i: number) => `[${i + 1}] ${p.title} (${p.year}) - ${(p.authors || []).slice(0, 3).join(', ')} - ${p.journalOrCategory}. Abstract: ${String(p.abstract || '').slice(0, 260)}`)
+    .join('\n');
+  return `Perform a deep, rigorous engineering and academic research analysis for the following project idea:
 Project Idea: ${idea}
 Tech Stack / Scope: ${techStack || 'Recommended modern web stack'}
 
@@ -5630,27 +5622,360 @@ Provide a structured, comprehensive report containing:
 7. KEY LEARNING & RESEARCH RESOURCES: Specific topics, documentation, and conceptual milestones to master.
 
 Format using clean Markdown with clear headings and bullet lists. ${language === 'ta' ? 'Provide the explanation in Tamil with technical terms preserved.' : ''}`;
+}
 
-    const completion = await callAiCompletion({
-      systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.',
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.55,
-      maxTokens: 4096,
-    });
+async function readResearchJob(id: string) {
+  const pool = createPool();
+  const r = await pool.query('SELECT * FROM research_jobs WHERE id = $1 LIMIT 1', [id]);
+  return r.rows[0] || null;
+}
 
-    res.json({
-      idea,
-      report: completion.text,
-      provider: completion.provider,
-      papers,
+async function updateResearchJob(id: string, patch: Record<string, any>) {
+  const pool = createPool();
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return;
+  const sets = keys.map((k, i) => `${k} = $${i + 2}`);
+  const vals = keys.map((k) => patch[k]);
+  await pool.query(`UPDATE research_jobs SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $1`, [id, ...vals]);
+}
+
+async function runResearchJob(id: string) {
+  await ensureResearchJobsTable();
+  const job = await readResearchJob(id);
+  if (!job) throw Object.assign(new Error('Research job not found.'), { status: 404 });
+  if (job.status === 'completed') return job;
+  if (job.status === 'running') return job; // another invocation is processing
+
+  await updateResearchJob(id, { status: 'running', progress: 10, stage: 'Finding relevant academic papers...', error: '' });
+  try {
+    const idea = String(job.idea || '');
+    const techStack = String(job.tech_stack || '');
+    const language = String(job.language || 'en');
+    const stopWords = new Set(['the','and','for','with','using','build','create','make','project','system','app','application','website','based','from','that','this','into','about','idea']);
+    const keywords = idea.replace(/[^a-zA-Z0-9\s-]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !stopWords.has(w.toLowerCase())).slice(0, 6).join(' ');
+    let papers: any[] = [];
+    try {
+      const papersResult: any = await searchAcademicPapers(keywords || idea.slice(0, 120), 5);
+      papers = Array.isArray(papersResult?.papers) ? papersResult.papers : (Array.isArray(papersResult) ? papersResult : []);
+    } catch (e) {
+      console.warn('Research papers fetch warning:', e);
+      papers = [];
+    }
+
+    await updateResearchJob(id, { progress: 35, stage: papers.length ? `Found ${papers.length} academic papers. Generating report...` : 'No direct papers found. Generating report...', papers: JSON.stringify(papers) });
+
+    const prompt = buildResearchPrompt(idea, techStack, language, papers);
+    let completion: any = null;
+    let lastErr: any = null;
+
+    // Provider order: Gemini (fast/reliable here) then general provider chain (includes HuggingFace DeepSeek when HF_TOKEN is configured).
+    const attempts: Array<() => Promise<any>> = [];
+    attempts.push(() => callGeminiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 2200, language: language as any }));
+    attempts.push(() => callAiCompletion({ systemPrompt: 'You are an expert Project Research Architect and academic reviewer. Deliver actionable, structured, evidence-grounded research specifications. Never invent citations, authors, or DOIs.', messages: [{ role: 'user', content: prompt }], temperature: 0.55, maxTokens: 2200, language: language as any }));
+
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        completion = await attempts[i]();
+        if (completion?.text) break;
+      } catch (e: any) {
+        lastErr = e;
+        const status = Number(e?.status || 0);
+        const msg = String(e?.message || e || '');
+        const retryable = status === 429 || status >= 500 || /timeout|rate|temporar|overloaded|unavailable/i.test(msg);
+        console.warn('[ResearchJob] provider attempt failed', { jobId: id, attempt: i + 1, status, retryable, message: String(msg).slice(0, 180) });
+        if (retryable && i < attempts.length - 1) {
+          await new Promise((r) => setTimeout(r, 1200 * (i + 1)));
+          continue;
+        }
+        if (i === attempts.length - 1) throw e;
+      }
+    }
+
+    const report = String(completion?.text || '').trim();
+    if (!report) throw lastErr || new Error('Research provider returned an empty response.');
+
+    await updateResearchJob(id, {
+      status: 'completed',
+      progress: 100,
+      stage: 'Research report ready.',
+      report,
+      provider: String(completion?.provider || ''),
+      error: '',
+      papers: JSON.stringify(papers),
     });
+    return await readResearchJob(id);
+  } catch (e: any) {
+    const msg = String(e?.message || e || 'Unable to generate project research report.');
+    const isRate = Number(e?.status || 0) === 429 || /rate|quota|limit/i.test(msg);
+    await updateResearchJob(id, {
+      status: 'failed',
+      progress: 100,
+      stage: isRate ? 'Rate limit reached. Please retry.' : 'Research failed.',
+      error: isRate ? 'AI rate limit reached. Please wait a moment and retry.' : msg.slice(0, 500),
+    });
+    throw e;
+  }
+}
+
+app.post('/api/ai/research/jobs', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`research:${ip}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before starting another deep research report.' });
+    return;
+  }
+  const idea = String(req.body?.idea ?? '').trim();
+  const techStack = String(req.body?.techStack ?? '').trim();
+  const language = String(req.body?.language ?? 'en').toLowerCase();
+  if (!idea) { res.status(400).json({ error: 'Project idea or topic is required.' }); return; }
+  try {
+    await ensureResearchJobsTable();
+    const id = `rj_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const pool = createPool();
+    await pool.query(
+      `INSERT INTO research_jobs (id, idea, tech_stack, language, status, progress, stage) VALUES ($1,$2,$3,$4,'queued',5,'Queued for research...')`,
+      [id, idea.slice(0, 500), techStack.slice(0, 300), (language === 'ta' ? 'ta' : 'en')]
+    );
+    res.status(202).json({ jobId: id, status: 'queued', progress: 5, stage: 'Queued for research...' });
   } catch (error) {
-    console.error('Project research error:', error);
-    res.status(500).json({ error: 'Unable to generate project research report.' });
+    console.error('Research job create error:', error);
+    res.status(500).json({ error: 'Unable to start research job.' });
   }
 });
 
-// AI Task Automation & Checklist Generator
+app.get('/api/ai/research/jobs/:id', async (req: Request, res: Response) => {
+  try {
+    await ensureResearchJobsTable();
+    const job = await readResearchJob(String(req.params.id || '').trim());
+    if (!job) { res.status(404).json({ error: 'Research job not found.' }); return; }
+    const papers = Array.isArray(job.papers) ? job.papers : (typeof job.papers === 'string' ? JSON.parse(job.papers || '[]') : (job.papers || []));
+    res.json({
+      jobId: job.id,
+      status: job.status,
+      progress: Number(job.progress || 0),
+      stage: job.stage || '',
+      report: job.report || '',
+      papers,
+      provider: job.provider || '',
+      error: job.error || '',
+      idea: job.idea || '',
+      updatedAt: job.updated_at,
+    });
+  } catch (error) {
+    console.error('Research job status error:', error);
+    res.status(500).json({ error: 'Unable to load research job status.' });
+  }
+});
+
+app.post('/api/ai/research/jobs/:id/run', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`research-run:${ip}`, 30, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please wait before retrying.' });
+    return;
+  }
+  const id = String(req.params.id || '').trim();
+  if (!id) { res.status(400).json({ error: 'Job id is required.' }); return; }
+  try {
+    const job = await runResearchJob(id);
+    const papers = Array.isArray(job?.papers) ? job.papers : (typeof job?.papers === 'string' ? JSON.parse(job.papers || '[]') : (job?.papers || []));
+    res.json({
+      jobId: job?.id || id,
+      status: job?.status || 'running',
+      progress: Number(job?.progress || 0),
+      stage: job?.stage || '',
+      report: job?.report || '',
+      papers,
+      provider: job?.provider || '',
+      error: job?.error || '',
+    });
+  } catch (error: any) {
+    console.error('Research job run error:', error);
+    const status = Number(error?.status || 500);
+    res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: error?.message || 'Unable to process research job.',
+      retryable: true,
+    });
+  }
+});
+
+// Backward-compatible endpoint (creates + runs job; still returns report when done)
+app.post('/api/ai/research', async (req: Request, res: Response) => {
+  const ip = req.ip || 'unknown';
+  if (!checkRateLimit(`research:${ip}`, 20, 60_000)) {
+    res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before starting another deep research report.' });
+    return;
+  }
+  const idea = String(req.body?.idea ?? '').trim();
+  const techStack = String(req.body?.techStack ?? '').trim();
+  const language = String(req.body?.language ?? 'en').toLowerCase();
+  if (!idea) { res.status(400).json({ error: 'Project idea or topic is required.' }); return; }
+  try {
+    await ensureResearchJobsTable();
+    const id = `rj_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const pool = createPool();
+    await pool.query(
+      `INSERT INTO research_jobs (id, idea, tech_stack, language, status, progress, stage) VALUES ($1,$2,$3,$4,'queued',5,'Queued for research...')`,
+      [id, idea.slice(0, 500), techStack.slice(0, 300), (language === 'ta' ? 'ta' : 'en')]
+    );
+    const job = await runResearchJob(id);
+    const papers = Array.isArray(job?.papers) ? job.papers : (typeof job?.papers === 'string' ? JSON.parse(job.papers || '[]') : (job?.papers || []));
+    if ((job?.status || '') !== 'completed') {
+      res.status(202).json({ jobId: id, status: job?.status || 'running', progress: Number(job?.progress || 0), stage: job?.stage || 'Processing...', papers, report: job?.report || '' });
+      return;
+    }
+    res.json({ jobId: id, idea, report: job?.report || '', provider: job?.provider || '', papers, status: 'completed' });
+  } catch (error) {
+    console.error('Project research error:', error);
+    res.status(500).json({ error: 'Unable to generate project research report. Please try again.' });
+  }
+});
+
+
+// ==========================================
+// BRIDGEMATE TASK SYNC (signed-in users, cross-device)
+// ==========================================
+type BridgeMateTaskPayload = {
+  id?: string;
+  clientTaskId?: string;
+  title?: string;
+  description?: string;
+  priority?: string;
+  category?: string;
+  status?: string;
+  assignee?: string;
+  dueAt?: string | null;
+  reminderAt?: string | null;
+  completedAt?: string | null;
+  deleted?: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+};
+
+function normalizeTaskStatus(v: unknown): 'To Do' | 'In Progress' | 'Completed' {
+  const s = String(v || '').trim().toLowerCase();
+  if (s === 'completed' || s === 'done') return 'Completed';
+  if (s === 'in progress' || s === 'in_progress' || s === 'started') return 'In Progress';
+  return 'To Do';
+}
+function normalizeTaskPriority(v: unknown): 'High' | 'Medium' | 'Low' {
+  const s = String(v || '').trim().toLowerCase();
+  if (s === 'high') return 'High';
+  if (s === 'low') return 'Low';
+  return 'Medium';
+}
+function toIsoOrNull(v: unknown): Date | null {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+app.get('/api/bridgemate/tasks', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actorId = String(req.actor?.actorId || '').trim();
+    if (!actorId) { res.status(401).json({ error: 'Authentication required.' }); return; }
+    const rows = await db.select().from(bridgeMateTasks)
+      .where(and(eq(bridgeMateTasks.actorId, actorId), eq(bridgeMateTasks.deleted, false)))
+      .orderBy(desc(bridgeMateTasks.updatedAt))
+      .limit(500);
+    res.json({ tasks: rows.map((r) => ({
+      id: r.clientTaskId,
+      title: r.title,
+      description: r.description || '',
+      priority: normalizeTaskPriority(r.priority),
+      category: r.category || 'General',
+      status: normalizeTaskStatus(r.status),
+      assignee: r.assignee || '',
+      dueAt: r.dueAt ? r.dueAt.toISOString() : null,
+      reminderAt: r.reminderAt ? r.reminderAt.toISOString() : null,
+      completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    })) });
+  } catch (error) {
+    console.error('BridgeMate tasks list error:', error);
+    res.status(500).json({ error: 'Unable to load tasks right now.' });
+  }
+});
+
+app.put('/api/bridgemate/tasks/sync', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const actorId = String(req.actor?.actorId || '').trim();
+    if (!actorId) { res.status(401).json({ error: 'Authentication required.' }); return; }
+    const incoming = Array.isArray(req.body?.tasks) ? (req.body.tasks as BridgeMateTaskPayload[]).slice(0, 500) : [];
+    const now = new Date();
+    const saved: any[] = [];
+
+    for (const t of incoming) {
+      const clientTaskId = String(t.clientTaskId || t.id || '').trim().slice(0, 120);
+      const title = String(t.title || '').trim().slice(0, 200);
+      if (!clientTaskId || !title) continue;
+      const status = normalizeTaskStatus(t.status);
+      const priority = normalizeTaskPriority(t.priority);
+      const updatedAt = toIsoOrNull(t.updatedAt) || now;
+      const createdAt = toIsoOrNull(t.createdAt) || now;
+      const completedAt = status === 'Completed' ? (toIsoOrNull(t.completedAt) || updatedAt) : null;
+      const values = {
+        actorId,
+        clientTaskId,
+        title,
+        description: String(t.description || '').trim().slice(0, 2000),
+        priority,
+        category: String(t.category || 'General').trim().slice(0, 80) || 'General',
+        status,
+        assignee: String(t.assignee || '').trim().slice(0, 120),
+        dueAt: toIsoOrNull(t.dueAt),
+        reminderAt: toIsoOrNull(t.reminderAt),
+        completedAt,
+        deleted: Boolean(t.deleted),
+        createdAt,
+        updatedAt,
+      };
+
+      const existing = await db.select().from(bridgeMateTasks)
+        .where(and(eq(bridgeMateTasks.actorId, actorId), eq(bridgeMateTasks.clientTaskId, clientTaskId)))
+        .limit(1);
+      if (existing.length > 0) {
+        const prev = existing[0];
+        const prevUpdated = prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+        const nextUpdated = updatedAt.getTime();
+        if (nextUpdated >= prevUpdated) {
+          const [row] = await db.update(bridgeMateTasks)
+            .set({ ...values, createdAt: prev.createdAt })
+            .where(eq(bridgeMateTasks.id, prev.id))
+            .returning();
+          if (row && !row.deleted) saved.push(row);
+        } else if (!prev.deleted) {
+          saved.push(prev);
+        }
+      } else {
+        const [row] = await db.insert(bridgeMateTasks).values(values).returning();
+        if (row && !row.deleted) saved.push(row);
+      }
+    }
+
+    const rows = await db.select().from(bridgeMateTasks)
+      .where(and(eq(bridgeMateTasks.actorId, actorId), eq(bridgeMateTasks.deleted, false)))
+      .orderBy(desc(bridgeMateTasks.updatedAt))
+      .limit(500);
+    res.json({ ok: true, tasks: rows.map((r) => ({
+      id: r.clientTaskId,
+      title: r.title,
+      description: r.description || '',
+      priority: normalizeTaskPriority(r.priority),
+      category: r.category || 'General',
+      status: normalizeTaskStatus(r.status),
+      assignee: r.assignee || '',
+      dueAt: r.dueAt ? r.dueAt.toISOString() : null,
+      reminderAt: r.reminderAt ? r.reminderAt.toISOString() : null,
+      completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    })) });
+  } catch (error) {
+    console.error('BridgeMate tasks sync error:', error);
+    res.status(500).json({ error: 'Unable to sync tasks right now.' });
+  }
+});
+
 app.post('/api/ai/tasks/generate', async (req: Request, res: Response) => {
   const goal = String(req.body?.goal ?? req.body?.projectIdea ?? '').trim();
   if (!goal) {
