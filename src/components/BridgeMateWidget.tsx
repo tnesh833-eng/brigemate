@@ -23,10 +23,12 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Play,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Settings2,
   Sparkles,
   Trash2,
   Volume2,
@@ -49,7 +51,7 @@ interface BridgeMateWidgetProps {
   onNavigate: (path: string) => void;
 }
 
-type ActiveEngine = 'chat' | 'voice' | 'tasks' | 'research' | 'papers' | 'order';
+type ActiveEngine = 'chat' | 'researchfeed' | 'tasks' | 'research' | 'papers' | 'order';
 
 interface ChatMessage {
   id: string;
@@ -612,6 +614,15 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
   const [papersSource, setPapersSource] = useState<'latest' | 'search'>('latest');
   const [papersUpdatedAt, setPapersUpdatedAt] = useState<string | null>(null);
   const papersFetchedRef = useRef(false);
+
+  // Research feed (DB-backed daily sources: arXiv/Crossref/Semantic Scholar/PubMed)
+  type ResearchFeedItem = { id?: number; source?: string; externalId?: string; title: string; authors?: string[]; publishedAt?: string; abstract?: string; category?: string; doi?: string; url?: string; pdfUrl?: string; isRetracted?: boolean; fetchedAt?: string };
+  const [researchFeedItems, setResearchFeedItems] = useState<ResearchFeedItem[]>([]);
+  const [researchFeedUpdated, setResearchFeedUpdated] = useState<string | null>(null);
+  const [researchFeedLoading, setResearchFeedLoading] = useState(false);
+  const [researchFeedError, setResearchFeedError] = useState('');
+  const [researchFeedQuery, setResearchFeedQuery] = useState('');
+  const researchFeedFetchedRef = useRef(false);
 
   // Task Automation Engine state (persisted on device)
   const [tasks, setTasks] = useState<TaskItem[]>(() => loadStoredTasks());
@@ -1581,6 +1592,45 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
     await searchPapers(paperQuery);
   };
 
+  const loadResearchFeed = async (refresh = false) => {
+    setResearchFeedLoading(true);
+    setResearchFeedError('');
+    try {
+      if (refresh) {
+        await fetch('/api/research-papers/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' } }).catch(() => null);
+      }
+      const res = await fetch('/api/research-papers?limit=30');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((data as { error?: string }).error || 'Unable to load research papers.');
+      const items = Array.isArray((data as { items?: unknown[] }).items) ? ((data as { items: ResearchFeedItem[] }).items) : [];
+      setResearchFeedItems(items);
+      setResearchFeedUpdated((data as { lastUpdated?: string }).lastUpdated || null);
+      if (!items.length && !refresh) {
+        // auto-refresh once to populate DB if empty
+        const rr = await fetch('/api/research-papers/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+        const rd = await rr.json().catch(() => ({}));
+        if (rr.ok) {
+          const g = await fetch('/api/research-papers?limit=30');
+          const gd = await g.json().catch(() => ({}));
+          setResearchFeedItems(Array.isArray((gd as { items?: unknown[] }).items) ? ((gd as { items: ResearchFeedItem[] }).items) : []);
+          setResearchFeedUpdated((gd as { lastUpdated?: string }).lastUpdated || (rd as { lastUpdated?: string }).lastUpdated || null);
+        }
+      }
+    } catch (err) {
+      setResearchFeedError(err instanceof Error ? err.message : 'Unable to load research papers.');
+    } finally {
+      setResearchFeedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || engine !== 'researchfeed') return;
+    if (researchFeedFetchedRef.current) return;
+    researchFeedFetchedRef.current = true;
+    void loadResearchFeed(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, engine]);
+
   // Auto-load real-time latest papers on first open (and auto-refresh daily when opened).
   useEffect(() => {
     if (!isOpen || engine !== 'papers') return;
@@ -1970,10 +2020,10 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
       return true;
     }
 
-    if (/^(?:open|show|go to)\s+(?:the\s+)?(?:voice|voice ai)(?:\s+tab|\s+mode)?$/i.test(text)) {
+    if (/^(?:open|show|go to)\s+(?:the\s+)?(?:research papers|research feed|papers?)(?:\s+tab|\s+mode)?$/i.test(text)) {
       commitUserMessage();
-      setEngine('voice');
-      replyAndContinue('Skydive mode is ready.');
+      setEngine('researchfeed');
+      replyAndContinue('Research Papers tab is ready. You can refresh and browse the latest papers here.');
       return true;
     }
 
@@ -2148,7 +2198,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
             <div className="bg-[#0E1726] border-b border-[#1E293B] px-3 py-1.5 flex items-center gap-1 overflow-x-auto text-xs shrink-0 scrollbar-none">
               {[
                 { id: 'chat' as const, label: 'Chat & Code', icon: MessageSquare },
-                { id: 'voice' as const, label: 'Skydive', icon: Mic },
+                { id: 'researchfeed' as const, label: 'Research Papers', icon: BookOpen },
                 { id: 'tasks' as const, label: 'Task Automation', icon: ListTodo },
                 { id: 'research' as const, label: 'Project Research', icon: Sparkles },
                 { id: 'papers' as const, label: 'Academic Papers', icon: BookOpen },
@@ -2301,228 +2351,71 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
               )}
 
               {/* ================= MODE 2: REAL-TIME VOICE ASSISTANT ================= */}
-              {engine === 'voice' && (
-                <div className="flex-1 p-4 sm:p-5 flex flex-col overflow-y-auto space-y-4">
-                  <div className="flex flex-col items-center text-center space-y-3">
-                    <button
-                      type="button"
-                      onClick={() => (voiceActive ? endVoiceConversation() : startVoiceConversation())}
-                      className="relative w-24 h-24 rounded-full bg-[#0B1320] border-4 border-[#2DD4BF]/40 flex items-center justify-center shadow-xl cursor-pointer"
-                      title={voiceActive ? 'End voice conversation' : 'Start voice conversation'}
-                      aria-label={voiceActive ? 'End voice conversation' : 'Start voice conversation'}
-                    >
-                      <BridgeMateMascotIcon className="w-12 h-12" />
-                      {(listening || isSpeaking || chatBusy) && (
-                        <>
-                          <span className="absolute inset-0 rounded-full border-2 border-[#2DD4BF] animate-ping" />
-                          <span className="absolute -inset-2 rounded-full border border-[#2DD4BF]/40" />
-                        </>
-                      )}
-                    </button>
-
-                    <div className="space-y-1.5 max-w-sm">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider ${
-                          listening
-                            ? 'bg-red-50 text-red-600 border border-red-200'
-                            : chatBusy
-                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                            : isSpeaking
-                            ? 'bg-teal-50 text-[#0F766E] border border-teal-200'
-                            : voiceActive
-                            ? 'bg-[#EEF3F8] text-[#0F766E] border border-[#0F766E]/20'
-                            : 'bg-[#EEF3F8] text-[#475569] border border-[#CBD5E1]/60'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            listening
-                              ? 'bg-red-500 animate-pulse'
-                              : isSpeaking || chatBusy
-                              ? 'bg-[#0F766E] animate-pulse'
-                              : voiceActive
-                              ? 'bg-[#0F766E]'
-                              : 'bg-[#94A3B8]'
-                          }`}
-                        />
-                        {listening
-                          ? 'Listening'
-                          : chatBusy
-                          ? 'Thinking'
-                          : isSpeaking
-                          ? 'Speaking'
-                          : voiceActive
-                          ? 'Conversation Active'
-                          : 'Voice Ready'}
-                      </span>
-                      <h3 className="font-display text-lg font-bold text-[#0F172A]">
-                        {listening
-                          ? 'Listening to You...'
-                          : chatBusy
-                          ? 'BridgeMate is Thinking...'
-                          : isSpeaking
-                          ? 'BridgeMate is Speaking'
-                          : voiceActive
-                          ? "Speak Naturally � I'm Listening"
-                          : 'BridgeMate Skydive (Voice Agent)'}
-                      </h3>
-                      <p className="text-xs text-[#475569] leading-relaxed">
-                        {listening
-                          ? 'Speak naturally in English or Tamil. Tap End Conversation anytime.'
-                          : isSpeaking
-                          ? 'Tap Interrupt & Ask to cut in and ask your next question immediately.'
-                          : voiceActive
-                          ? 'BridgeMate listens, replies by voice, and can help you do tasks step-by-step.'
-                          : 'Skydive mode: speak or type instructions. BridgeMate can guide you step-by-step, generate code/images, do research, and automate in-app tasks (with your permission). On this web app it can�t control other desktop/mobile apps, but it can show you exactly how to do it.'}
-                      </p>
-                    </div>
-
-                    {voiceError && (
-                      <div className="w-full max-w-md text-left text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
-                        {voiceError}
+              {/* ================= RESEARCH PAPERS (Daily Auto Updates) ================= */}
+              {engine === 'researchfeed' && (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-[#DCE3EE] bg-white p-4">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-3">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#0F172A]">Latest Research & Innovation Updates</h3>
+                        <p className="text-xs text-[#64748B]">Daily-updated papers from arXiv, Crossref, Semantic Scholar, and PubMed.</p>
+                        {researchFeedUpdated && <p className="text-[11px] text-[#64748B] mt-1">Last updated: {new Date(researchFeedUpdated).toLocaleString()}</p>}
                       </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      {!voiceActive ? (
-                        <button
-                          type="button"
-                          onClick={startVoiceConversation}
-                          className="px-6 py-3.5 rounded-2xl text-sm font-bold flex items-center gap-2 shadow-lg bg-[#0F766E] text-white hover:bg-[#115E59] active:scale-95 transition-transform cursor-pointer"
-                        >
-                          <Mic className="w-5 h-5" />
-                          <span>Start Voice Conversation</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={endVoiceConversation}
-                          className="px-5 py-3 rounded-2xl text-sm font-bold flex items-center gap-2 shadow bg-[#0B1320] text-white border border-[#1E293B] hover:bg-[#1E293B] cursor-pointer"
-                        >
-                          <MicOff className="w-5 h-5" />
-                          <span>End Conversation</span>
-                        </button>
-                      )}
-
-                      {isSpeaking && (
-                        <button
-                          type="button"
-                          onClick={interruptSpeech}
-                          className="px-4 py-3 rounded-2xl text-xs font-semibold bg-white text-[#0F172A] border border-[#CBD5E1] hover:bg-[#EEF3F8] cursor-pointer"
-                        >
-                          Interrupt &amp; Ask
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => void loadResearchFeed(true)}
+                        disabled={researchFeedLoading}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F766E] text-white text-xs font-semibold hover:bg-[#115E59] disabled:opacity-60 shrink-0"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${researchFeedLoading ? 'animate-spin' : ''}`} />
+                        {researchFeedLoading ? 'Refreshing...' : 'Refresh Papers'}
+                      </button>
                     </div>
-                  </div>
 
-                  {/* Live transcript / conversation history */}
-                  <div className="w-full max-w-md mx-auto bg-white border border-[#DCE3EE] rounded-xl p-3.5 space-y-2.5 text-left">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-semibold text-[#0F172A]">Live Conversation</p>
-                      <span className="text-[10px] font-mono text-[#64748B]">
-                        {chatLang === 'ta' ? 'தமிழ்' : 'English'}
-                      </span>
-                    </div>
-                    <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
-                      {messages.slice(-4).map((m) => (
-                        <div
-                          key={`voice-msg-${m.id}`}
-                          className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          <p
-                            className={`max-w-[88%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
-                              m.role === 'user'
-                                ? 'bg-[#0F766E] text-white'
-                                : 'bg-[#F1F5F9] text-[#0F172A]'
-                            }`}
-                          >
-                            {(() => {
-                              const plain = toPlainText(m.text);
-                              return plain.length > 280 ? `${plain.slice(0, 280)}…` : plain;
-                            })()}
-                          </p>
+                    <input
+                      value={researchFeedQuery}
+                      onChange={(e) => setResearchFeedQuery(e.target.value)}
+                      placeholder="Search title, author, source, category..."
+                      className="w-full mb-3 px-3 py-2 rounded-lg border border-[#CBD5E1] bg-[#F7F9FC] text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                    />
+
+                    {researchFeedError && <p className="text-xs text-red-600 mb-2">{researchFeedError}</p>}
+
+                    <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+                      {researchFeedLoading && researchFeedItems.length === 0 && (
+                        <div className="text-xs text-[#64748B] py-8 text-center">Loading latest research papers...</div>
+                      )}
+                      {!researchFeedLoading && researchFeedItems.length === 0 && !researchFeedError && (
+                        <div className="text-xs text-[#64748B] py-8 text-center">No research papers loaded yet. Click Refresh Papers.</div>
+                      )}
+                      {researchFeedItems
+                        .filter((p) => {
+                          const q = researchFeedQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          const hay = [p.title, p.source, p.category, p.doi, ...(p.authors || [])].join(' ').toLowerCase();
+                          return hay.includes(q);
+                        })
+                        .map((p, idx) => (
+                        <div key={p.id || p.externalId || idx} className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <a href={p.url || '#'} target="_blank" rel="noreferrer" className="text-sm font-semibold text-[#0F172A] hover:text-[#0F766E] leading-snug">{p.title}</a>
+                            {p.isRetracted && <span className="text-[10px] px-2 py-0.5 rounded bg-red-100 text-red-700 shrink-0">Retracted</span>}
+                          </div>
+                          <p className="text-[11px] text-[#64748B] mt-1">{(p.authors || []).slice(0, 4).join(', ')}{(p.authors || []).length > 4 ? ' et al.' : ''}</p>
+                          <p className="text-[11px] text-[#64748B]">{p.publishedAt ? `Published: ${p.publishedAt}` : 'Published: N/A'}{p.source ? ` • ${p.source}` : ''}{p.category ? ` • ${p.category}` : ''}</p>
+                          {p.abstract && <p className="text-xs text-[#334155] mt-2 line-clamp-4">{p.abstract}</p>}
+                          <div className="flex flex-wrap gap-3 mt-2 text-[11px]">
+                            {p.url && <a href={p.url} target="_blank" rel="noreferrer" className="text-[#0F766E] font-medium hover:underline">Open paper</a>}
+                            {p.pdfUrl && <a href={p.pdfUrl} target="_blank" rel="noreferrer" className="text-[#0F766E] font-medium hover:underline">PDF</a>}
+                            {p.doi && <a href={p.doi.startsWith('http') ? p.doi : `https://doi.org/${p.doi.replace(/^doi:/i,'')}`} target="_blank" rel="noreferrer" className="text-[#64748B] hover:underline">DOI: {p.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i,'')}</a>}
+                            {p.url && <button type="button" onClick={() => { void navigator.clipboard?.writeText(p.url || ''); }} className="text-[#64748B] hover:text-[#0F766E]">Copy link</button>}
+                          </div>
                         </div>
                       ))}
-                      {voiceInterim && (
-                        <div className="flex justify-end">
-                          <p className="max-w-[88%] rounded-xl px-3 py-2 text-xs bg-[#EEF3F8] text-[#334155] italic">
-                            {voiceInterim}…
-                          </p>
-                        </div>
-                      )}
-                      {listening && !voiceInterim && (
-                        <p className="text-[11px] text-[#64748B]">Listening… start speaking now.</p>
-                      )}
-                      {chatBusy && !(messages.length > 0 && messages[messages.length - 1].role === 'assistant') && (
-                        <p className="text-[11px] text-[#0F766E] flex items-center gap-1.5">
-                          <RefreshCw className="w-3 h-3 animate-spin" />
-                          BridgeMate is preparing your answer...
-                        </p>
-                      )}
-                    </div>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void sendChatMessage(undefined, { fromVoice: voiceActive });
-                      }}
-                      className="flex items-center gap-1.5 pt-2 border-t border-[#DCE3EE]"
-                    >
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder={
-                          chatLang === 'ta'
-                            ? 'அல்லது இங்கே தட்டச்சு செய்யவும்...'
-                            : 'Or type your question here...'
-                        }
-                        className="flex-1 px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs bg-[#F7F9FC] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!chatInput.trim() || chatBusy}
-                        className="px-3 py-2 rounded-lg bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-50 cursor-pointer"
-                        aria-label="Send typed message"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
-                    </form>
-                  </div>
-
-                  <div className="w-full max-w-md mx-auto text-left bg-white p-3.5 rounded-xl border border-[#DCE3EE] text-[11px] space-y-2">
-                    <p className="font-semibold text-[#0F172A]">Voice Capabilities &amp; Voice-to-Automation:</p>
-                    <ul className="space-y-1 text-[#475569] list-disc list-inside">
-                      <li>Hands-free AI voice conversation loop — listens, replies aloud, then listens again</li>
-                      <li>Bilingual speech recognition &amp; natural voice synthesis (English &amp; Tamil)</li>
-                      <li>Voice automation commands with your microphone permission — no hidden OS access</li>
-                    </ul>
-                    <div className="pt-1.5 border-t border-[#EEF3F8]">
-                      <p className="font-semibold text-[#0F172A] mb-1">Try saying:</p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {[
-                          '"Add task finish landing page"',
-                          '"Complete task landing page"',
-                          '"Plan sprint for AI attendance app"',
-                          '"Deep research on crop disease detection"',
-                          '"Find papers on transformers"',
-                          '"Enable notifications"',
-                          '"Export my tasks to calendar"',
-                        ].map((example) => (
-                          <span
-                            key={example}
-                            className="px-2 py-0.5 rounded-md bg-[#EEF3F8] text-[#0F766E] border border-[#DCE3EE] text-[10px] font-medium"
-                          >
-                            {example}
-                          </span>
-                        ))}
-                      </div>
                     </div>
                   </div>
                 </div>
               )}
-
-              {/* ================= MODE 3: AI TASK AUTOMATION & SPRINT PLANNER ================= */}
               {engine === 'tasks' && (
                 <div className="flex-1 p-4 flex flex-col h-full overflow-y-auto space-y-3">
                   <div className="bg-white border border-[#DCE3EE] rounded-xl p-4 shadow-xs space-y-3 shrink-0">
@@ -2614,7 +2507,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                       <div className="flex flex-wrap gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setEngine('voice')}
+                          onClick={() => setEngine('researchfeed')}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#0F766E]/30 bg-white text-[11px] font-semibold text-[#0F766E] hover:bg-[#EEF3F8] cursor-pointer"
                         >
                           <Mic className="w-3.5 h-3.5" />
@@ -2667,7 +2560,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                         </p>
                       )}
                       <p className="text-[10px] text-[#64748B] leading-relaxed">
-                        BridgeMate only uses browser-approved permissions (microphone, notifications, calendar file download, share sheet). It never silently controls other apps on your device. Say &ldquo;Add task ...&rdquo;, &ldquo;Complete task ...&rdquo;, or &ldquo;Plan sprint for ...&rdquo; in Skydive mode.
+                        BridgeMate only uses browser-approved permissions (microphone, notifications, calendar file download, share sheet). It never silently controls other apps on your device. Say &ldquo;Add task ...&rdquo;, &ldquo;Complete task ...&rdquo;, or &ldquo;Plan sprint for ...&rdquo; in chat.
                       </p>
                     </div>
                   </div>
@@ -2706,7 +2599,7 @@ export const BridgeMateWidget: React.FC<BridgeMateWidgetProps> = ({
                   <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
                     {tasks.filter((t) => !t.deleted).filter((t) => (taskFilter === 'all' ? true : t.status === taskFilter)).length === 0 && (
                       <div className="text-center text-xs text-[#64748B] bg-white border border-dashed border-[#CBD5E1] rounded-xl p-6">
-                        No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in Skydive mode.
+                        No tasks in this view. Generate a plan above or say &ldquo;Add task ...&rdquo; in chat.
                       </div>
                     )}
                     {tasks

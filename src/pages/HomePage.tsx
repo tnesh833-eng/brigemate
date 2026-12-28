@@ -34,6 +34,8 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
 
   const [showcaseItems, setShowcaseItems] = useState<ShowcaseProject[]>([]);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [researchItems, setResearchItems] = useState<Array<{ id?: number; title: string; url?: string; source?: string; publishedAt?: string; category?: string; abstract?: string; doi?: string; isRetracted?: boolean }>>([]);
+  const [researchUpdatedAt, setResearchUpdatedAt] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -67,6 +69,22 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch('/api/research-papers?limit=6');
+        const data = await res.json().catch(() => ({}));
+        if (!active || !res.ok) return;
+        setResearchItems(Array.isArray(data.items) ? data.items : []);
+        setResearchUpdatedAt(data.lastUpdated || null);
+      } catch {
+        // ignore
+      }
+    })();
+    return () => { active = false; };
   }, []);
 
   const markImageFailed = (key: string) => {
@@ -327,7 +345,64 @@ export const HomePage: React.FC<HomePageProps> = ({ data, onNavigate }) => {
         </div>
       </section>
 
-      {/* 3. PUBLIC PROJECT SHOWCASE & COMMUNITY MOMENTUM (No personal builds on Homepage) */}
+      {/* 3. LATEST RESEARCH & INNOVATION UPDATES */}
+      <section className="bg-[#F7FAFC] py-18 lg:py-24 border-t border-[#DCE3EE]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="space-y-2 max-w-3xl">
+              <div className="inline-flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#0F766E]">
+                <span className="h-px w-8 bg-[#0F766E]" aria-hidden="true" />
+                <span>Research & Innovation</span>
+              </div>
+              <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0F172A]">
+                Latest Research &amp; Innovation Updates
+              </h2>
+              <p className="text-sm sm:text-base text-[#475569] leading-relaxed">
+                Fresh research papers and innovation signals from trusted sources, updated daily.
+              </p>
+              {researchUpdatedAt && (
+                <p className="text-xs text-[#64748B]">Last updated: {new Date(researchUpdatedAt).toLocaleString()}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/contact')}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F766E] hover:text-[#115E59] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Ask BridgeMate</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {researchItems.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {researchItems.slice(0, 6).map((p) => (
+                <article key={p.id || p.url || p.title} className="rounded-2xl border border-[#DCE3EE] bg-white p-5 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#0F766E]">{p.source || 'Research'}</p>
+                    {p.isRetracted && <span className="text-[10px] px-2 py-0.5 rounded bg-red-100 text-red-700">Retracted</span>}
+                  </div>
+                  <a href={p.url || '#'} target="_blank" rel="noreferrer" className="mt-2 block font-semibold text-[#0F172A] hover:text-[#0F766E] leading-snug line-clamp-3">
+                    {p.title}
+                  </a>
+                  <p className="mt-2 text-xs text-[#64748B]">{p.publishedAt ? `Published: ${p.publishedAt}` : 'Recently updated'}{p.category ? ` • ${p.category}` : ''}</p>
+                  {p.abstract && <p className="mt-3 text-sm text-[#475569] line-clamp-3">{p.abstract}</p>}
+                  <div className="mt-4 flex items-center gap-3 text-xs">
+                    {p.url && <a href={p.url} target="_blank" rel="noreferrer" className="font-semibold text-[#0F766E] hover:underline">Read paper</a>}
+                    {p.doi && <span className="text-[#64748B] truncate">DOI: {String(p.doi).replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')}</span>}
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#DCE3EE] bg-white p-6 text-sm text-[#64748B]">
+              Research updates will appear here after the next daily refresh.
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. PUBLIC PROJECT SHOWCASE & COMMUNITY MOMENTUM (No personal builds on Homepage) */}
       <section className="bg-white py-18 lg:py-24 border-t border-[#DCE3EE]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
