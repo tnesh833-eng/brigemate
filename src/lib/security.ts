@@ -464,7 +464,8 @@ export function normalizePublicFields(raw: unknown): ShowcasePublicFields {
     showAuthorName: obj.showAuthorName !== false,
     showInstitution: obj.showInstitution !== false,
     showDemoUrl: obj.showDemoUrl !== false,
-    showGithubUrl: obj.showGithubUrl !== false,
+    // GitHub repo URL is treated as private by default (must not be publicly exposed).
+    showGithubUrl: obj.showGithubUrl === true,
     showLinkedInUrl: obj.showLinkedInUrl !== false,
   };
 }
@@ -509,7 +510,8 @@ export function toPublicShowcaseProject(r: any) {
     institutionName: pf.showInstitution ? (r.institutionName || '') : '',
     collegeName: pf.showInstitution ? (r.collegeName || '') : '',
     linkedinUrl: !hideAuthor && pf.showLinkedInUrl ? (r.linkedinUrl || '') : '',
-    githubUrl: pf.showGithubUrl ? (r.githubUrl || '') : '',
+    // GitHub repository URL must remain private.
+    githubUrl: '',
     demoUrl: pf.showDemoUrl ? (r.demoUrl || '') : '',
     summary: cleanShowcaseText(r.summary),
     documentation: cleanShowcaseText(r.documentation),
@@ -529,6 +531,8 @@ export function toPublicShowcaseProject(r: any) {
 export function toPrivateShowcaseProject(r: any) {
   return {
     ...toPublicShowcaseProject(r),
+    // Private/owner/admin-only fields
+    githubUrl: r.githubUrl || '',
     contactEmail: r.contactEmail || '',
     contactNumber: r.contactNumber || '',
     documentationFiles: Array.isArray(r.documentationFiles) ? r.documentationFiles : [],
